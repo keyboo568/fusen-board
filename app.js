@@ -1,0 +1,476 @@
+'use strict';
+const VERSION = '1.00';
+const FILE = 'board.json';
+const COLORS = ['#fff2a8', '#ffd3d8', '#cdeccf', '#cfe4fb', '#e5d8f7', '#ffffff'];
+const K = { board: 'fusen.board', cfg: 'fusen.cfg', view: 'fusen.view' };
+const $ = id => document.getElementById(id);
+const stage = $('stage'), world = $('world'), svg = $('lines'), notesEl = $('notes');
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
+const store = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+// 項目ごとに更新時刻 t と削除印 d を持ち、端末間は「新しい方」を採用する
+let board = clean(load(K.board, {}));
+let cfg = load(K.cfg, null);
+let view = load(K.view, { x: 40, y: 80, s: 1 });
+let sel = new Set(), selLink = null, editing = null, selectMode = false;
+const els = new Map(), undo = [];
+
+function clean(b) {
+  const out = { v: 1, notes: {}, links: {} };
+  const old = Date.now() - 90 * 864e5;
+  const num = v => Number.isFinite(v) ? v : 0;
+  for (const id of Object.keys(b.notes || {}).sort()) {
+    const n = b.notes[id];
+    if (n.d) { if (n.t > old) out.notes[id] = { t: num(n.t), d: 1 }; continue; }
+    out.notes[id] = { t: num(n.t), x: num(n.x), y: num(n.y), c: COLORS[n.c] ? n.c : 0,
+      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || '') };
+  }
+  for (const id of Object.keys(b.links || {}).sort()) {
+    const l = b.links[id];
+    if (l.d) { if (l.t > old) out.links[id] = { t: num(l.t), d: 1 }; continue; }
+    out.links[id] = { t: num(l.t), a: String(l.a), b: String(l.b) };
+  }
+  return out;
+}
+function merge(a, b) {
+  const r = { notes: { ...a.notes }, links: { ...a.links } };
+  for (const k of ['notes', 'links']) for (const id in b[k])
+    if (!r[k][id] || b[k][id].t > r[k][id].t) r[k][id] = b[k][id];
+  return clean(r);
+}
+const newId = () => crypto.randomUUID().slice(0, 13);
+const live = id => { const n = board.notes[id]; return n && !n.d ? n : null; };
+const liveIds = () => Object.keys(board.notes).filter(live);
+const liveLinks = () => Object.entries(board.links).filter(([, l]) => !l.d && live(l.a) && live(l.b));
+const linkId = (a, b) => [a, b].sort().join('_');
+
+function changed() { store(K.board, board); render(); scheduleSync(); }
+function pushUndo() { undo.push(JSON.stringify(board)); if (undo.length > 60) undo.shift(); }
+function doUndo() {
+  finishEdit();
+  if (!undo.length) return;
+  const old = JSON.parse(undo.pop()), t = Date.now();
+  const same = (a, b) => JSON.stringify({ ...a, t: 0 }) === JSON.stringify({ ...b, t: 0 });
+  for (const k of ['notes', 'links']) for (const id in board[k]) {
+    if (!old[k][id]) board[k][id] = { t, d: 1 };
+    else if (!same(old[k][id], board[k][id])) board[k][id] = { ...old[k][id], t };
+  }
+  changed();
+}
+
+// ---- リンク ----
+function safeUrl(s) {
+  s = s.trim();
+  if (!s) return '';
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
+  try { const u = new URL(s); return /^https?:$/.test(u.protocol) ? u.href : null; } catch { return null; }
+}
+function sessionUrl(s) {
+  s = s.trim();
+  if (!s) return '';
+  if (/^local_[\w-]+$/.test(s)) return 'claude://claude.ai/epitaxy/' + s;
+  if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s)) return 'claude://claude.ai/epitaxy/local_' + s;
+  if (/^session_\w+$/.test(s)) return 'https://claude.ai/code/' + s;
+  if (/^(claude|https):\/\/claude\.ai\/[^\s"'<>]+$/.test(s)) return s;
+  return null;
+}
+function chip(href, label) {
+  const a = document.createElement('a');
+  a.className = 'chip'; a.href = href; a.textContent = label; a.title = href; a.draggable = false;
+  if (href.startsWith('https:') || href.startsWith('http:')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+  return a;
+}
+
+// ---- 表示 ----
+function render() {
+  for (const [id, el] of els) if (!live(id)) { if (editing === id) editing = null; el.remove(); els.delete(id); sel.delete(id); }
+  for (const id of liveIds()) {
+    const n = board.notes[id];
+    let el = els.get(id);
+    if (!el) {
+      el = document.createElement('div'); el.className = 'note'; el.dataset.id = id;
+      const tx = document.createElement('div'); tx.className = 'text';
+      const ch = document.createElement('div'); ch.className = 'chips';
+      const h = document.createElement('div'); h.className = 'handle'; h.title = 'ドラッグして他の付箋につなぐ';
+      el.append(tx, ch, h); notesEl.append(el); els.set(id, el);
+    }
+    el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; el.style.background = COLORS[n.c];
+    el.classList.toggle('sel', sel.has(id));
+    if (editing !== id && el.children[0].textContent !== n.text) el.children[0].textContent = n.text;
+    const key = n.url + '\n' + n.ses;
+    if (el.dataset.links !== key) {
+      el.dataset.links = key;
+      const list = [], u = safeUrl(n.url), s = sessionUrl(n.ses);
+      if (u) list.push(chip(u, '🔗 ' + new URL(u).hostname));
+      if (s) list.push(chip(s, '▶ Claudeを開く'));
+      el.children[1].replaceChildren(...list);
+      el.children[1].hidden = !list.length;
+    }
+  }
+  drawLines();
+  $('empty').hidden = els.size > 0;
+  $('tools').hidden = !sel.size && !selLink;
+  $('count').textContent = selLink ? '線を選択中' : sel.size + '枚';
+  for (const b of ['bEdit', 'bChild', 'bUrl']) $(b).hidden = sel.size !== 1;
+  $('bLink').hidden = sel.size < 2;
+  $('bLink').textContent = allLinked() ? '線を外す' : '線でつなぐ';
+  $('colors').hidden = !sel.size;
+}
+const box = id => { const n = board.notes[id], e = els.get(id); return { x: n.x, y: n.y, w: e.offsetWidth, h: e.offsetHeight }; };
+function curve(a, b) {
+  const ac = { x: a.x + a.w / 2, y: a.y + a.h / 2 }, bc = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+  const dx = bc.x - ac.x, dy = bc.y - ac.y;
+  if (Math.abs(dx) > (a.w + b.w) / 2) {
+    const s = Math.sign(dx), x1 = ac.x + s * a.w / 2, x2 = bc.x - s * b.w / 2, m = (x1 + x2) / 2;
+    return `M${x1} ${ac.y}C${m} ${ac.y} ${m} ${bc.y} ${x2} ${bc.y}`;
+  }
+  const s = Math.sign(dy) || 1, y1 = ac.y + s * a.h / 2, y2 = bc.y - s * b.h / 2, m = (y1 + y2) / 2;
+  return `M${ac.x} ${y1}C${ac.x} ${m} ${bc.x} ${m} ${bc.x} ${y2}`;
+}
+function path(d, cls, id) {
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', d); p.setAttribute('class', cls); if (id) p.dataset.link = id;
+  return p;
+}
+function drawLines(temp) {
+  const out = [];
+  for (const [id, l] of liveLinks()) {
+    const d = curve(box(l.a), box(l.b));
+    out.push(path(d, 'h', id), path(d, 'v' + (selLink === id ? ' sel' : '')));
+  }
+  if (temp) out.push(path(temp, 'v sel'));
+  svg.replaceChildren(...out);
+}
+function applyView() { world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.s})`; store(K.view, view); }
+const toWorld = (x, y) => ({ x: (x - view.x) / view.s, y: (y - view.y) / view.s });
+function zoomAt(x, y, s) {
+  s = Math.min(3, Math.max(0.15, s));
+  const w = toWorld(x, y);
+  view = { s, x: x - w.x * s, y: y - w.y * s }; applyView();
+}
+function fit() {
+  const b = liveIds().map(box);
+  if (!b.length) { view = { x: 40, y: 80, s: 1 }; return applyView(); }
+  const x1 = Math.min(...b.map(r => r.x)), y1 = Math.min(...b.map(r => r.y));
+  const x2 = Math.max(...b.map(r => r.x + r.w)), y2 = Math.max(...b.map(r => r.y + r.h));
+  const W = innerWidth - 40, H = innerHeight - 170;
+  const s = Math.max(0.15, Math.min(1.2, W / (x2 - x1), H / (y2 - y1)));
+  view = { s, x: 20 + (W - (x2 - x1) * s) / 2 - x1 * s, y: 100 + (H - (y2 - y1) * s) / 2 - y1 * s }; applyView();
+}
+function reveal(id) {
+  const r = els.get(id).getBoundingClientRect();
+  if (r.right > innerWidth - 20) view.x -= r.right - innerWidth + 20;
+  if (r.left < 20) view.x += 20 - r.left;
+  if (r.bottom > innerHeight * 0.8) view.y -= r.bottom - innerHeight * 0.8;
+  if (r.top < 60) view.y += 60 - r.top;
+  applyView();
+}
+
+// ---- 操作 ----
+function select(ids) { sel = new Set(ids); selLink = null; render(); }
+function addNote(x, y, parent) {
+  finishEdit(); pushUndo();
+  const id = newId(), t = Date.now();
+  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? board.notes[parent].c : 0, text: '', url: '', ses: '' };
+  if (parent) board.links[linkId(parent, id)] = { t, a: parent, b: id };
+  sel = new Set([id]); selLink = null; changed(); reveal(id); startEdit(id);
+}
+function addAtCenter() {
+  const p = toWorld(innerWidth / 2 - 40, innerHeight / 2 - 60);
+  while (liveIds().some(i => Math.abs(board.notes[i].x - p.x) < 15 && Math.abs(board.notes[i].y - p.y) < 15)) { p.x += 24; p.y += 24; }
+  addNote(p.x, p.y);
+}
+function addChild(id) {
+  finishEdit(true);
+  if (!live(id)) return;
+  const p = box(id), x = p.x + p.w + 70;
+  let y = p.y;
+  const boxes = liveIds().filter(i => i !== id).map(box).sort((a, b) => a.y - b.y);
+  for (const b of boxes) if (x < b.x + b.w + 10 && x + 120 > b.x && y < b.y + b.h + 14 && y + 46 > b.y) y = b.y + b.h + 16;
+  addNote(x, y, id);
+}
+function startEdit(id) {
+  if (editing === id) return;
+  finishEdit();
+  const el = els.get(id), tx = el.children[0];
+  editing = id; pushUndo(); el._before = board.notes[id].text;
+  el.classList.add('editing'); tx.contentEditable = 'true'; tx.focus();
+  const r = document.createRange(); r.selectNodeContents(tx); r.collapse(false);
+  const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+}
+function readText(tx) { return tx.innerText.replace(/\r/g, '').replace(/\n$/, ''); }
+function finishEdit(keepEmpty) {
+  if (!editing) return;
+  const id = editing, el = els.get(id), n = live(id); editing = null;
+  const tx = el.children[0], text = readText(tx);
+  tx.contentEditable = 'false'; el.classList.remove('editing'); tx.blur(); getSelection().removeAllRanges();
+  if (!n) return;
+  if (el._before === text) undo.pop();
+  if (n.text !== text) { n.text = text; n.t = Date.now(); }
+  tx.textContent = text;
+  if (!text.trim() && !n.url && !n.ses && !keepEmpty) removeNotes([id]);
+  changed();
+}
+function removeNotes(ids) {
+  const t = Date.now(), s = new Set(ids);
+  for (const id of ids) board.notes[id] = { t, d: 1 };
+  for (const [k, l] of Object.entries(board.links)) if (!l.d && (s.has(l.a) || s.has(l.b))) board.links[k] = { t, d: 1 };
+}
+function del() {
+  finishEdit();
+  if (!sel.size && !selLink) return;
+  pushUndo();
+  if (selLink) { board.links[selLink] = { t: Date.now(), d: 1 }; selLink = null; } else removeNotes([...sel]);
+  changed();
+}
+function connect(a, b) { if (a !== b) board.links[linkId(a, b)] = { t: Date.now(), a, b }; }
+function allLinked() {
+  const [a, ...r] = sel;
+  return r.length > 0 && r.every(b => { const l = board.links[linkId(a, b)]; return l && !l.d; });
+}
+function toggleLink() {
+  finishEdit();
+  const [a, ...r] = sel; if (!r.length) return;
+  pushUndo();
+  const off = allLinked();
+  for (const b of r) off ? board.links[linkId(a, b)] = { t: Date.now(), d: 1 } : connect(a, b);
+  changed();
+}
+
+// ---- マウス・タッチ ----
+const pts = new Map();
+let g = null, lastTap = { t: 0 };
+let space = false;
+const mid = () => { const [a, b] = [...pts.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; };
+stage.addEventListener('mousedown', e => { if (!e.target.closest('.editing')) e.preventDefault(); });
+stage.addEventListener('contextmenu', e => { if (!e.target.closest('.editing,.chip')) e.preventDefault(); });
+stage.addEventListener('pointerdown', e => {
+  if (e.target.closest('.chip')) return;
+  const el = e.target.closest('.note'), id = el && el.dataset.id;
+  if (id && id === editing && !e.target.closest('.handle')) return;
+  e.preventDefault(); finishEdit();
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  try { stage.setPointerCapture(e.pointerId); } catch {}
+  if (pts.size === 2) { if (g && g.k === 'mark') $('marquee').hidden = true; if (g && g.k === 'move' && g.moved) changed(); g = { k: 'pinch', m: mid(), s: view.s }; return; }
+  if (pts.size > 2) return;
+  const touch = e.pointerType === 'touch', add = e.shiftKey || e.ctrlKey || e.metaKey || selectMode;
+  g = { x: e.clientX, y: e.clientY, moved: false, add, id };
+  if (e.button === 1 || e.button === 2 || space) { g.k = 'pan'; g.id = null; g.pan = true; g.v = { ...view }; return; }
+  if (id && live(id)) {
+    if (e.target.closest('.handle')) { g.k = 'link'; return; }
+    g.k = 'move'; g.was = sel.has(id);
+    if (!g.was) select(add ? [...sel, id] : [id]);
+    return;
+  }
+  const line = e.target.dataset && e.target.dataset.link;
+  if (line) { g.k = 'none'; sel.clear(); selLink = line; render(); return; }
+  if (touch && !selectMode) { g.k = 'pan'; g.v = { ...view }; }
+  else { g.k = 'mark'; g.base = add ? [...sel] : []; }
+});
+stage.addEventListener('pointermove', e => {
+  if (!pts.has(e.pointerId) || !g) return;
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (g.k === 'pinch') {
+    if (pts.size < 2) return;
+    const m = mid(); view.x += m.x - g.m.x; view.y += m.y - g.m.y;
+    zoomAt(m.x, m.y, view.s * m.d / g.m.d); g.m = m; return;
+  }
+  const dx = e.clientX - g.x, dy = e.clientY - g.y;
+  if (!g.moved) {
+    if (Math.hypot(dx, dy) < (e.pointerType === 'touch' ? 8 : 4)) return;
+    g.moved = true;
+    if (g.k === 'move') { pushUndo(); g.from = [...sel].filter(live).map(i => [i, board.notes[i].x, board.notes[i].y]); }
+  }
+  if (g.k === 'pan') { view.x = g.v.x + dx; view.y = g.v.y + dy; applyView(); }
+  if (g.k === 'move') {
+    const t = Date.now();
+    for (const [i, x, y] of g.from) { const n = live(i); if (n) { n.x = Math.round(x + dx / view.s); n.y = Math.round(y + dy / view.s); n.t = t; } }
+    render();
+  }
+  if (g.k === 'link') {
+    const a = box(g.id), p = toWorld(e.clientX, e.clientY);
+    drawLines(`M${a.x + a.w} ${a.y + a.h / 2}L${p.x} ${p.y}`);
+  }
+  if (g.k === 'mark') {
+    const r = { l: Math.min(g.x, e.clientX), t: Math.min(g.y, e.clientY), w: Math.abs(dx), h: Math.abs(dy) }, m = $('marquee');
+    m.hidden = false; m.style.cssText = `left:${r.l}px;top:${r.t}px;width:${r.w}px;height:${r.h}px`;
+    const hit = [...els].filter(([, el]) => { const b = el.getBoundingClientRect(); return b.left < r.l + r.w && b.right > r.l && b.top < r.t + r.h && b.bottom > r.t; }).map(([i]) => i);
+    select([...g.base, ...hit]);
+  }
+});
+function up(e) {
+  if (!pts.delete(e.pointerId) || !g) return;
+  const q = g;
+  if (q.k === 'pinch') { if (!pts.size) g = null; return; }
+  g = null; $('marquee').hidden = true;
+  if (q.k === 'move' && q.moved) return changed();
+  if (e.type === 'pointercancel') return render();
+  if (q.k === 'link') {
+    const o = document.elementFromPoint(e.clientX, e.clientY), t = o && o.closest('.note');
+    if (t && t.dataset.id !== q.id) { pushUndo(); connect(q.id, t.dataset.id); return changed(); }
+    return render();
+  }
+  if (q.moved || q.pan || q.k === 'none') return;
+  const now = Date.now(), dbl = now - lastTap.t < 380 && lastTap.id === q.id && Math.hypot(q.x - lastTap.x, q.y - lastTap.y) < 24;
+  lastTap = dbl ? { t: 0 } : { t: now, id: q.id, x: q.x, y: q.y };
+  if (q.id) {
+    if (dbl && !q.add) { select([q.id]); return startEdit(q.id); }
+    if (q.add) { if (q.was) { sel.delete(q.id); render(); } } else select([q.id]);
+  } else {
+    if (dbl && !q.add) { const p = toWorld(e.clientX, e.clientY); return addNote(p.x - 20, p.y - 20); }
+    if (!q.add) select([]);
+  }
+}
+stage.addEventListener('pointerup', up);
+stage.addEventListener('pointercancel', up);
+stage.addEventListener('wheel', e => {
+  e.preventDefault();
+  const u = e.deltaMode === 1 ? 20 : 1;
+  if (e.ctrlKey || e.metaKey) return zoomAt(e.clientX, e.clientY, view.s * Math.exp(-e.deltaY * u * 0.0025));
+  view.x -= (e.shiftKey ? e.deltaY : e.deltaX) * u; if (!e.shiftKey) view.y -= e.deltaY * u; applyView();
+}, { passive: false });
+
+notesEl.addEventListener('input', () => {
+  const n = editing && live(editing); if (!n) return;
+  n.text = readText(els.get(editing).children[0]); n.t = Date.now();
+  store(K.board, board); drawLines(); scheduleSync();
+});
+notesEl.addEventListener('paste', e => {
+  if (!editing) return;
+  e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+});
+notesEl.addEventListener('drop', e => e.preventDefault());
+
+// ---- キーボード（日本語変換中のキーは無視） ----
+addEventListener('keydown', e => {
+  if (e.isComposing || e.keyCode === 229 || document.querySelector('dialog[open]')) return;
+  const ctrl = e.ctrlKey || e.metaKey, one = sel.size === 1 ? [...sel][0] : null;
+  if (e.key === 'Tab' && !e.shiftKey && !ctrl && (editing || one)) { e.preventDefault(); return addChild(editing || one); }
+  if (editing) { if (e.key === 'Escape') { const id = editing; finishEdit(); select(live(id) ? [id] : []); } return; }
+  if (e.target.closest('button,a') && (e.key === 'Enter' || e.key === ' ')) return;
+  if (e.key === ' ') { space = true; e.preventDefault(); }
+  else if (ctrl && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); }
+  else if (ctrl && e.key.toLowerCase() === 'a') { e.preventDefault(); select(liveIds()); }
+  else if ((e.key === 'Enter' || e.key === 'F2') && one) { e.preventDefault(); startEdit(one); }
+  else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); del(); }
+  else if (e.key === 'Escape') select([]);
+});
+addEventListener('keyup', e => { if (e.key === ' ') space = false; });
+addEventListener('blur', () => { space = false; });
+
+// ---- ボタン ----
+$('bAdd').onclick = addAtCenter;
+$('bMode').onclick = () => { selectMode = !selectMode; $('bMode').setAttribute('aria-pressed', selectMode); };
+$('bUndo').onclick = doUndo;
+$('bFit').onclick = fit;
+$('bEdit').onclick = () => { if (sel.size === 1) startEdit([...sel][0]); };
+$('bChild').onclick = () => { if (sel.size === 1) addChild([...sel][0]); };
+$('bLink').onclick = toggleLink;
+$('bDel').onclick = del;
+COLORS.forEach((c, i) => {
+  const b = document.createElement('button'); b.style.background = c; b.setAttribute('aria-label', '色' + (i + 1));
+  b.onclick = () => { finishEdit(true); pushUndo(); for (const id of sel) if (live(id)) Object.assign(board.notes[id], { c: i, t: Date.now() }); changed(); };
+  $('colors').append(b);
+});
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
+let urlFor = null;
+$('bUrl').onclick = () => {
+  finishEdit(true);
+  urlFor = [...sel][0]; const n = live(urlFor); if (!n) return;
+  $('iUrl').value = n.url; $('iSes').value = n.ses; $('eUrl').textContent = ''; $('dUrl').showModal();
+};
+$('okUrl').onclick = () => {
+  const u = safeUrl($('iUrl').value), s = sessionUrl($('iSes').value), n = live(urlFor);
+  if (u === null) return $('eUrl').textContent = 'URLの形が正しくありません（http / https だけ使えます）';
+  if (s === null) return $('eUrl').textContent = 'セッションIDの形が正しくありません';
+  if (n) { pushUndo(); Object.assign(n, { url: u, ses: $('iSes').value.trim(), t: Date.now() }); changed(); }
+  $('dUrl').close();
+};
+
+// ---- GitHubへの保存 ----
+let timer = 0, running = false, again = false, privateOk = false;
+function status(cls, text) { $('dot').className = cls; $('status').textContent = text; }
+function scheduleSync(ms = 3000) { if (!cfg) return; status('busy', '保存待ち'); clearTimeout(timer); timer = setTimeout(sync, ms); }
+async function api(path, opt = {}, c = cfg) {
+  return fetch(`https://api.github.com/repos/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}${path}`, {
+    cache: 'no-store', ...opt,
+    headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + c.token, 'X-GitHub-Api-Version': '2022-11-28' }
+  });
+}
+async function checkRepo(c) {
+  const r = await api('', {}, c);
+  if (r.status === 401) throw new Error('トークンが無効か期限切れです');
+  if (r.status === 404) throw new Error('リポジトリが見つかりません（名前かトークンの対象を確認）');
+  if (!r.ok) throw new Error('GitHubエラー ' + r.status);
+  if (!(await r.json()).private) throw new Error('保存先が公開リポジトリです。非公開にしてください');
+}
+const enc = s => { let b = ''; for (const c of new TextEncoder().encode(s)) b += String.fromCharCode(c); return btoa(b); };
+const dec = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0)));
+async function syncOnce(c) {
+  if (!privateOk) { await checkRepo(c); privateOk = true; }
+  const r = await api('/contents/' + FILE, {}, c);
+  let sha, remote = null;
+  if (r.ok) {
+    const j = await r.json();
+    if (j.encoding !== 'base64' || !j.content) throw new Error('保存データを読めません（上書きを中止しました）');
+    sha = j.sha; remote = clean(JSON.parse(dec(j.content)));
+  } else if (r.status === 404) { privateOk = false; await checkRepo(c); privateOk = true; }
+  else throw new Error(r.status === 401 ? 'トークンが無効か期限切れです' : 'GitHubエラー ' + r.status);
+  if (c !== cfg) return true;
+  const mine = JSON.stringify(clean(board));
+  board = remote ? merge(board, remote) : clean(board);
+  const text = JSON.stringify(board);
+  if (text !== mine) { store(K.board, board); if (!g) render(); }
+  if (remote && text === JSON.stringify(remote)) return true;
+  const p = await api('/contents/' + FILE, { method: 'PUT', body: JSON.stringify({ message: 'update', content: enc(text), sha }) }, c);
+  if (p.ok) return true;
+  if (p.status === 409 || p.status === 422) return false;
+  throw new Error(p.status === 403 || p.status === 404 ? 'トークンに書き込み権限がありません' : 'GitHubエラー ' + p.status);
+}
+async function sync() {
+  if (!cfg) return status('', 'この端末だけ');
+  if (running) { again = true; return; }
+  clearTimeout(timer); running = true; again = false; status('busy', '保存中');
+  const c = cfg;
+  try {
+    let ok = false;
+    for (let i = 0; i < 4 && !ok; i++) ok = await syncOnce(c);
+    if (!ok) throw new Error('保存が混み合っています');
+    if (c === cfg) { status('ok', '保存済み'); $('eSet').textContent = ''; }
+  } catch (e) {
+    if (c === cfg) {
+      const net = e instanceof TypeError;
+      status('err', net ? 'オフライン' : '保存エラー');
+      $('eSet').textContent = net ? 'GitHubにつながりません。付箋はこの端末に残っています' : e.message;
+    }
+  }
+  running = false;
+  if (again) scheduleSync(1500);
+}
+$('bSet').onclick = () => {
+  finishEdit();
+  $('iOwner').value = cfg ? cfg.owner : (location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : '');
+  $('iRepo').value = cfg ? cfg.repo : 'fusen-data'; $('iTok').value = '';
+  $('iTok').placeholder = cfg ? '設定済み（変えるときだけ入力）' : 'github_pat_…';
+  $('bOff').hidden = !cfg; $('dSet').showModal();
+};
+$('okSet').onclick = async () => {
+  const c = { owner: $('iOwner').value.trim(), repo: $('iRepo').value.trim(), token: $('iTok').value.trim() || (cfg ? cfg.token : '') };
+  if (!c.owner || !c.repo || !c.token) return $('eSet').textContent = '3つとも入力してください';
+  $('eSet').textContent = '確認中…';
+  try { await checkRepo(c); } catch (e) { return $('eSet').textContent = e instanceof TypeError ? 'GitHubにつながりません' : e.message; }
+  cfg = c; privateOk = true; store(K.cfg, cfg); $('iTok').value = ''; $('eSet').textContent = ''; $('dSet').close(); sync();
+};
+$('bOff').onclick = () => {
+  const synced = $('dot').className === 'ok';
+  if (!confirm(synced ? 'この端末からトークンと付箋の控えを消します。GitHub側の付箋は残ります。' : 'まだGitHubに保存できていない変更があるかもしれません。この端末のトークンと付箋の控えを消しますか？')) return;
+  cfg = null; privateOk = false; clearTimeout(timer); undo.length = 0;
+  localStorage.removeItem(K.cfg); localStorage.removeItem(K.board);
+  board = clean({}); sel.clear(); selLink = null; render(); status('', 'この端末だけ'); $('dSet').close();
+};
+document.addEventListener('visibilitychange', () => { if (cfg) sync(); });
+addEventListener('online', () => { if (cfg) sync(); });
+setInterval(() => { if (cfg && !document.hidden && !g) sync(); }, 60000);
+
+$('ver').textContent = 'v' + VERSION;
+applyView(); render(); sync();
