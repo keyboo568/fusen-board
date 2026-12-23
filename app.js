@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.02';
+const VERSION = '1.03';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -324,7 +324,7 @@ stage.addEventListener('pointerdown', e => {
   if (pts.size > 2) return;
   const touch = e.pointerType === 'touch', add = e.shiftKey || e.ctrlKey || e.metaKey || selectMode;
   g = { x: e.clientX, y: e.clientY, moved: false, add, id };
-  if (e.button === 1 || e.button === 2 || space) { g.k = 'pan'; g.id = null; g.pan = true; g.v = { ...view }; return; }
+  if (e.button === 1 || e.button === 2 || space) { g.k = 'pan'; g.id = null; g.pan = true; g.v = { ...view }; if (e.button === 2) g.menu = { id, line: e.target.dataset && e.target.dataset.link }; return; }
   if (id && live(id)) {
     if (e.target.closest('.handle')) { g.k = 'link'; return; }
     g.k = 'move'; g.was = sel.has(id);
@@ -379,6 +379,7 @@ function up(e) {
     if (t && t.dataset.id !== q.id) { pushUndo(); connect(q.id, t.dataset.id); return changed(); }
     return render();
   }
+  if (q.menu && !q.moved) return openMenu(e.clientX, e.clientY, q.menu);
   if (q.moved || q.pan || q.k === 'none') return;
   const now = Date.now(), dbl = now - lastTap.t < 380 && lastTap.id === q.id && Math.hypot(q.x - lastTap.x, q.y - lastTap.y) < 24;
   lastTap = dbl ? { t: 0 } : { t: now, id: q.id, x: q.x, y: q.y };
@@ -465,6 +466,41 @@ $('okUrl').onclick = () => {
   if (n) { pushUndo(); Object.assign(n, { url: u, ses: $('iSes').value.trim(), t: Date.now() }); changed(); }
   $('dUrl').close();
 };
+
+// ---- 右クリックメニュー（中身は下のボタンと同じ働き） ----
+const menu = $('menu');
+const closeMenu = () => { menu.hidden = true; };
+function openMenu(x, y, on) {
+  if (on.id && live(on.id)) { if (!sel.has(on.id)) select([on.id]); }
+  else { select([]); if (on.line) { selLink = on.line; render(); } }
+  const item = (label, fn, cls) => {
+    const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls;
+    b.onclick = () => { closeMenu(); fn(); }; return b;
+  };
+  const list = [];
+  if (sel.size) {
+    for (const [b, label] of [['bEdit', '編集'], ['bUrl', 'リンクをつける'], ['bChild', 'つながる付箋を追加'], ['bLink', $('bLink').textContent]])
+      if (!$(b).hidden) list.push(item(label, () => $(b).click()));
+    for (const from of ['marks', 'colors']) {
+      const row = document.createElement('div'); row.className = 'mrow';
+      for (const o of $(from).children) { const c = o.cloneNode(true); c.onclick = () => { closeMenu(); o.click(); }; row.append(c); }
+      list.push(row);
+    }
+    list.push(item('削除', del, 'danger'));
+  } else if (selLink) list.push(item('線を削除', del, 'danger'));
+  else {
+    const p = toWorld(x, y);
+    list.push(item('ここに付箋を追加', () => addNote(p.x - 20, p.y - 20)), item('元に戻す', doUndo), item('全体表示', fit));
+  }
+  menu.replaceChildren(...list); menu.hidden = false;
+  menu.style.left = Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6)) + 'px';
+  menu.style.top = Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6)) + 'px';
+}
+menu.addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('pointerdown', e => { if (!menu.contains(e.target)) closeMenu(); }, true);
+addEventListener('keydown', e => { if (!menu.hidden) { closeMenu(); if (e.key === 'Escape') e.stopPropagation(); } }, true);
+addEventListener('wheel', closeMenu, { capture: true, passive: true });
+addEventListener('blur', closeMenu);
 
 // ---- GitHubへの保存 ----
 let timer = 0, running = false, again = false, privateOk = false;
