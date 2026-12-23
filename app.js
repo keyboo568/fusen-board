@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.03';
+const VERSION = '1.04';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -35,7 +35,7 @@ function clean(b) {
     const n = b.notes[id];
     if (n.d) { if (n.t > old) out.notes[id] = { t: num(n.t), d: 1 }; continue; }
     out.notes[id] = { t: num(n.t), x: num(n.x), y: num(n.y), c: COLORS[n.c] ? n.c : 0,
-      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 7 };
+      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 7, f: n.f ? 1 : 0 };
   }
   for (const id of Object.keys(b.links || {}).sort()) {
     const l = b.links[id];
@@ -63,6 +63,25 @@ function calcDepth() {
   let q = [...kids.keys()].filter(i => !child.has(i));
   q.forEach(i => depth.set(i, 0));
   while (q.length) { const i = q.shift(); for (const k of kids.get(i) || []) if (!depth.has(k)) { depth.set(k, depth.get(i) + 1); q.push(k); } }
+}
+// 折りたたんだ付箋の先をすべて隠す。hidden は隠れている付箋、under は付箋ごとの配下
+let hidden = new Set(), parents = new Set();
+function under(id) {
+  const seen = new Set([id]), q = [id];
+  while (q.length) { const i = q.pop(); for (const [, l] of liveLinks()) if (l.a === i && !seen.has(l.b)) { seen.add(l.b); q.push(l.b); } }
+  seen.delete(id); return seen;
+}
+function calcHidden() {
+  hidden = new Set(); parents = new Set(liveLinks().map(([, l]) => l.a));
+  for (const id of liveIds()) if (board.notes[id].f && parents.has(id) && !hidden.has(id)) for (const i of under(id)) hidden.add(i);
+}
+const shownIds = () => liveIds().filter(i => !hidden.has(i));
+const allFolded = () => { const p = [...sel].filter(i => parents.has(i)); return p.length > 0 && p.every(i => board.notes[i].f); };
+function setFold(ids, f) {
+  finishEdit(true); pushUndo();
+  const t = Date.now();
+  for (const i of ids) if (live(i) && parents.has(i)) Object.assign(board.notes[i], { f, t });
+  changed();
 }
 const depthOf = id => depth.has(id) ? depth.get(id) : 2;
 function childColor(id) {
@@ -126,7 +145,9 @@ function chip(href, label) {
 
 // ---- 表示 ----
 function render() {
-  calcDepth();
+  calcDepth(); calcHidden();
+  for (const i of hidden) sel.delete(i);
+  if (selLink) { const l = board.links[selLink]; if (!l || l.d || hidden.has(l.a) || hidden.has(l.b)) selLink = null; }
   for (const [id, el] of els) if (!live(id)) { if (editing === id) editing = null; el.remove(); els.delete(id); sel.delete(id); }
   for (const id of liveIds()) {
     const n = board.notes[id];
@@ -137,7 +158,9 @@ function render() {
       const ch = document.createElement('div'); ch.className = 'chips';
       const h = document.createElement('div'); h.className = 'handle'; h.title = 'ドラッグして他の付箋につなぐ';
       const mk = document.createElement('div'); mk.className = 'marks';
-      el.append(tx, ch, h, mk); notesEl.append(el); els.set(id, el);
+      const fo = document.createElement('button'); fo.className = 'fold'; fo.title = 'ひらく';
+      fo.onclick = () => { fo.blur(); setFold([id], 0); };
+      el.append(tx, ch, h, mk, fo); notesEl.append(el); els.set(id, el);
     }
     el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; 
     const lv = depthOf(id), k = COLORS[n.c];
@@ -146,6 +169,10 @@ function render() {
     el.style.setProperty('--bg', lv < 2 ? k.main : k.tint);
     el.style.setProperty('--fg', lv < 2 ? k.on : k.ink);
     el.classList.toggle('sel', sel.has(id));
+    el.classList.toggle('away', hidden.has(id));
+    const folded = !!n.f && parents.has(id);
+    el.classList.toggle('folded', folded);
+    if (folded) el.children[4].textContent = '＋' + under(id).size;
     if (editing !== id && el.children[0].textContent !== n.text) el.children[0].textContent = n.text;
     if (el.dataset.m !== String(n.m)) {
       el.dataset.m = n.m;
@@ -168,6 +195,8 @@ function render() {
   $('tools').hidden = !sel.size && !selLink;
   $('count').textContent = selLink ? '線を選択中' : sel.size + '枚';
   for (const b of ['bEdit', 'bChild', 'bUrl']) $(b).hidden = sel.size !== 1;
+  $('bFold').hidden = ![...sel].some(i => parents.has(i));
+  $('bFold').textContent = allFolded() ? 'ひらく' : '折りたたむ';
   $('bLink').hidden = sel.size < 2;
   $('bLink').textContent = allLinked() ? '線を外す' : '線でつなぐ';
   $('colors').hidden = $('marks').hidden = !sel.size;
@@ -197,6 +226,7 @@ function path(d, cls, id) {
 function drawLines(temp) {
   const out = [];
   for (const [id, l] of liveLinks()) {
+    if (hidden.has(l.a) || hidden.has(l.b)) continue;
     const root = depthOf(l.a) === 0, d = curve(box(l.a), box(l.b), root);
     const v = path(d, 'v' + (root ? ' big' : '') + (selLink === id ? ' sel' : ''));
     v.style.stroke = COLORS[board.notes[l.b].c].main;
@@ -213,7 +243,7 @@ function zoomAt(x, y, s) {
   view = { s, x: x - w.x * s, y: y - w.y * s }; applyView();
 }
 function fit() {
-  const b = liveIds().map(box);
+  const b = shownIds().map(box);
   if (!b.length) { view = { x: 40, y: 80, s: 1 }; return applyView(); }
   const x1 = Math.min(...b.map(r => r.x)), y1 = Math.min(...b.map(r => r.y));
   const x2 = Math.max(...b.map(r => r.x + r.w)), y2 = Math.max(...b.map(r => r.y + r.h));
@@ -234,11 +264,11 @@ function reveal(id) {
 function select(ids) { sel = new Set(ids); selLink = null; render(); }
 function addNote(x, y, parent) {
   finishEdit(); pushUndo();
-  const id = newId(), t = Date.now();
-  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '', m: 0 };
+  const id = newId(), t = Date.now(), alone = parent && !liveLinks().some(([, l]) => l.a === parent || l.b === parent);
+  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '', m: 0, f: 0 };
   if (parent) board.links[linkId(parent, id)] = { t, a: parent, b: id };
   sel = new Set([id]); selLink = null; render();
-  if (parent) placeChild(parent, id);
+  if (parent) { if (alone) settle(parent); placeChild(parent, id); els.get(id)._auto = true; }
   changed(); reveal(id); startEdit(id);
 }
 function addAtCenter() {
@@ -248,14 +278,21 @@ function addAtCenter() {
 }
 // 子がつくと親の表示が大きくなるので、描画した後の大きさで位置を決める
 function placeChild(parent, id) {
-  const p = box(parent), c = box(id), x = p.x + p.w + 70;
-  let y = p.y + (p.h - c.h) / 2;
-  const boxes = liveIds().filter(i => i !== id && i !== parent).map(box).sort((a, b) => a.y - b.y);
-  for (const b of boxes) if (x < b.x + b.w + 10 && x + 120 > b.x && y < b.y + b.h + 14 && y + c.h + 14 > b.y) y = b.y + b.h + 16;
-  Object.assign(board.notes[id], { x: Math.round(x), y: Math.round(y) });
+  const p = box(parent), c = box(id);
+  Object.assign(board.notes[id], { x: Math.round(p.x + p.w + 70), y: Math.round(p.y + (p.h - c.h) / 2) });
+  settle(id);
+}
+// 他の付箋（折りたたみ中のものも含む）と重なるなら、空いている所まで下げる
+function settle(id) {
+  const n = board.notes[id], { x, w, h } = box(id);
+  let y = n.y;
+  for (const b of liveIds().filter(i => i !== id).map(box).sort((a, b) => a.y - b.y))
+    if (x < b.x + b.w + 10 && x + w + 10 > b.x && y < b.y + b.h + 14 && y + h + 14 > b.y) y = b.y + b.h + 16;
+  if (y !== n.y) { n.y = Math.round(y); n.t = Date.now(); }
 }
 function addChild(id) {
   finishEdit(true);
+  if (live(id) && board.notes[id].f) Object.assign(board.notes[id], { f: 0, t: Date.now() });
   if (live(id)) addNote(board.notes[id].x, board.notes[id].y, id);
 }
 function startEdit(id) {
@@ -278,6 +315,8 @@ function finishEdit(keepEmpty) {
   if (n.text !== text) { n.text = text; n.t = Date.now(); }
   tx.textContent = text;
   if (!text.trim() && !n.url && !n.ses && !n.m && !keepEmpty) removeNotes([id]);
+  else if (el._auto) settle(id);
+  el._auto = false;
   changed();
 }
 function removeNotes(ids) {
@@ -292,7 +331,11 @@ function del() {
   if (selLink) { board.links[selLink] = { t: Date.now(), d: 1 }; selLink = null; } else removeNotes([...sel]);
   changed();
 }
-function connect(a, b) { if (a !== b) board.links[linkId(a, b)] = { t: Date.now(), a, b }; }
+function connect(a, b) {
+  if (a === b) return;
+  const t = Date.now(); board.links[linkId(a, b)] = { t, a, b };
+  if (board.notes[a].f) Object.assign(board.notes[a], { f: 0, t });
+}
 function allLinked() {
   const [a, ...r] = sel;
   return r.length > 0 && r.every(b => { const l = board.links[linkId(a, b)]; return l && !l.d; });
@@ -314,7 +357,7 @@ const mid = () => { const [a, b] = [...pts.values()]; return { x: (a.x + b.x) / 
 stage.addEventListener('mousedown', e => { if (!e.target.closest('.editing')) e.preventDefault(); });
 stage.addEventListener('contextmenu', e => { if (!e.target.closest('.editing,.chip')) e.preventDefault(); });
 stage.addEventListener('pointerdown', e => {
-  if (e.target.closest('.chip')) return;
+  if (e.target.closest('.chip,.fold')) return;
   const el = e.target.closest('.note'), id = el && el.dataset.id;
   if (id && id === editing && !e.target.closest('.handle')) return;
   e.preventDefault(); finishEdit();
@@ -348,7 +391,7 @@ stage.addEventListener('pointermove', e => {
   if (!g.moved) {
     if (Math.hypot(dx, dy) < (e.pointerType === 'touch' ? 8 : 4)) return;
     g.moved = true;
-    if (g.k === 'move') { pushUndo(); g.from = [...sel].filter(live).map(i => [i, board.notes[i].x, board.notes[i].y]); }
+    if (g.k === 'move') { pushUndo(); const all = new Set(sel); for (const i of sel) if (live(i) && board.notes[i].f) for (const k of under(i)) if (hidden.has(k)) all.add(k); g.from = [...all].filter(live).map(i => [i, board.notes[i].x, board.notes[i].y]); }
   }
   if (g.k === 'pan') { view.x = g.v.x + dx; view.y = g.v.y + dy; applyView(); }
   if (g.k === 'move') {
@@ -363,7 +406,7 @@ stage.addEventListener('pointermove', e => {
   if (g.k === 'mark') {
     const r = { l: Math.min(g.x, e.clientX), t: Math.min(g.y, e.clientY), w: Math.abs(dx), h: Math.abs(dy) }, m = $('marquee');
     m.hidden = false; m.style.cssText = `left:${r.l}px;top:${r.t}px;width:${r.w}px;height:${r.h}px`;
-    const hit = [...els].filter(([, el]) => { const b = el.getBoundingClientRect(); return b.left < r.l + r.w && b.right > r.l && b.top < r.t + r.h && b.bottom > r.t; }).map(([i]) => i);
+    const hit = [...els].filter(([i, el]) => { if (hidden.has(i)) return false; const b = el.getBoundingClientRect(); return b.left < r.l + r.w && b.right > r.l && b.top < r.t + r.h && b.bottom > r.t; }).map(([i]) => i);
     select([...g.base, ...hit]);
   }
 });
@@ -420,7 +463,7 @@ addEventListener('keydown', e => {
   if (e.target.closest('button,a') && (e.key === 'Enter' || e.key === ' ')) return;
   if (e.key === ' ') { space = true; e.preventDefault(); }
   else if (ctrl && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); }
-  else if (ctrl && e.key.toLowerCase() === 'a') { e.preventDefault(); select(liveIds()); }
+  else if (ctrl && e.key.toLowerCase() === 'a') { e.preventDefault(); select(shownIds()); }
   else if ((e.key === 'Enter' || e.key === 'F2') && one) { e.preventDefault(); startEdit(one); }
   else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); del(); }
   else if (e.key === 'Escape') select([]);
@@ -435,6 +478,7 @@ $('bUndo').onclick = doUndo;
 $('bFit').onclick = fit;
 $('bEdit').onclick = () => { if (sel.size === 1) startEdit([...sel][0]); };
 $('bChild').onclick = () => { if (sel.size === 1) addChild([...sel][0]); };
+$('bFold').onclick = () => setFold([...sel], allFolded() ? 0 : 1);
 $('bLink').onclick = toggleLink;
 $('bDel').onclick = del;
 COLORS.forEach((c, i) => {
@@ -479,7 +523,7 @@ function openMenu(x, y, on) {
   };
   const list = [];
   if (sel.size) {
-    for (const [b, label] of [['bEdit', '編集'], ['bUrl', 'リンクをつける'], ['bChild', 'つながる付箋を追加'], ['bLink', $('bLink').textContent]])
+    for (const [b, label] of [['bEdit', '編集'], ['bUrl', 'リンクをつける'], ['bChild', 'つながる付箋を追加'], ['bFold', $('bFold').textContent], ['bLink', $('bLink').textContent]])
       if (!$(b).hidden) list.push(item(label, () => $(b).click()));
     for (const from of ['marks', 'colors']) {
       const row = document.createElement('div'); row.className = 'mrow';

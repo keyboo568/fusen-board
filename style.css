@@ -14,7 +14,10 @@ html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-fam
 .note.root{--px:34px;--py:20px;font-size:30px;font-weight:700;line-height:1.35;max-width:460px}
 .note.sel{outline:3px solid var(--main);outline-offset:3px}
 .text{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.5em;outline:none}
-.note.editing{cursor:text}
+.note.editing{cursor:text;z-index:2}
+.note.away{visibility:hidden}
+.fold{display:none;position:absolute;left:100%;top:50%;transform:translateY(-50%);margin-left:9px;min-height:28px;padding:2px 10px;border:2px solid var(--main);border-radius:14px;background:#fff;color:#1c1c33;font-size:13px;font-weight:700;line-height:1.2}
+.note.folded .fold{display:block}
 .note.editing .text{user-select:text;-webkit-user-select:text}
 .marks{position:absolute;left:var(--px);top:var(--py);height:1.55em;display:flex;align-items:center;pointer-events:none}
 .root .marks{height:1.35em}
@@ -28,7 +31,7 @@ html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-fam
 .chip{font-size:13px;padding:4px 9px;border-radius:12px;background:rgba(255,255,255,.7);color:inherit;font-weight:500;text-decoration:none;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .branch .chip,.root .chip{background:rgba(255,255,255,.22)}
 .handle{display:none;position:absolute;right:-16px;top:50%;margin-top:-10px;width:20px;height:20px;border-radius:50%;background:var(--main);border:3px solid #fff;cursor:crosshair}
-.note.sel .handle{display:block}
+.note.sel:not(.folded) .handle{display:block}
 #marquee{position:absolute;border:1px solid #504db5;background:rgba(80,77,181,.1);pointer-events:none}
 #empty{position:absolute;top:45%;width:100%;text-align:center;color:#667;pointer-events:none;padding:0 20px}
 button{font:inherit;font-size:14px;min-height:38px;padding:6px 12px;border:1px solid #e2e2ec;border-radius:10px;background:#fff;color:inherit;cursor:pointer;white-space:nowrap}
