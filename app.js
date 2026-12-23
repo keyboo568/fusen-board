@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.04';
+const VERSION = '1.05';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -123,12 +123,15 @@ function safeUrl(s) {
   if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
   try { const u = new URL(s); return /^https?:$/.test(u.protocol) ? u.href : null; } catch { return null; }
 }
-function sessionUrl(s) {
+// スマホ・タブレットはブラウザ、PCはデスクトップアプリで開く（claude://…/epitaxy/ は公式文書にない形）
+const MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+function sessionUrl(s, mobile = MOBILE) {
   s = s.trim();
   if (!s) return '';
   if (/^local_[\w-]+$/.test(s)) return 'claude://claude.ai/epitaxy/' + s;
   if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s)) return 'claude://claude.ai/epitaxy/local_' + s;
-  if (/^session_\w+$/.test(s)) return 'https://claude.ai/code/' + s;
+  const m = s.match(/^(?:(?:https|claude):\/\/claude\.ai\/(?:code|epitaxy)\/)?(session_\w+)\/?(?:[?#]\S*)?$/);
+  if (m) return (mobile ? 'https://claude.ai/code/' : 'claude://claude.ai/epitaxy/') + m[1];
   if (/^(claude|https):\/\/claude\.ai\/[^\s"'<>]+$/.test(s)) return s;
   return null;
 }
