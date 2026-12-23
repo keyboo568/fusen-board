@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.01';
+const VERSION = '1.02';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -11,6 +11,8 @@ const COLORS = [
   { main: '#070728', on: '#ffffff', tint: '#ececf1', ink: '#1c1c33' },
   { main: '#e3a25a', on: '#24170a', tint: '#faebde', ink: '#54351a' }
 ];
+// 印は足し算で持つ（1=赤丸 2=① 4=チェック）
+const MARKS = [[1, 'red', '', '赤丸'], [2, 'one', '1', '優先の1'], [4, 'check', '✓', 'チェック']];
 const BASE = 5, BRANCH = [4, 1, 3, 6, 2, 0];
 const K = { board: 'fusen.board', cfg: 'fusen.cfg', view: 'fusen.view' };
 const $ = id => document.getElementById(id);
@@ -33,7 +35,7 @@ function clean(b) {
     const n = b.notes[id];
     if (n.d) { if (n.t > old) out.notes[id] = { t: num(n.t), d: 1 }; continue; }
     out.notes[id] = { t: num(n.t), x: num(n.x), y: num(n.y), c: COLORS[n.c] ? n.c : 0,
-      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || '') };
+      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 7 };
   }
   for (const id of Object.keys(b.links || {}).sort()) {
     const l = b.links[id];
@@ -111,6 +113,10 @@ function sessionUrl(s) {
   if (/^(claude|https):\/\/claude\.ai\/[^\s"'<>]+$/.test(s)) return s;
   return null;
 }
+function markEl(m) {
+  const s = document.createElement('span'); s.className = 'mark ' + m[1]; s.textContent = m[2];
+  return s;
+}
 function chip(href, label) {
   const a = document.createElement('a');
   a.className = 'chip'; a.href = href; a.textContent = label; a.title = href; a.draggable = false;
@@ -130,7 +136,8 @@ function render() {
       const tx = document.createElement('div'); tx.className = 'text';
       const ch = document.createElement('div'); ch.className = 'chips';
       const h = document.createElement('div'); h.className = 'handle'; h.title = 'ドラッグして他の付箋につなぐ';
-      el.append(tx, ch, h); notesEl.append(el); els.set(id, el);
+      const mk = document.createElement('div'); mk.className = 'marks';
+      el.append(tx, ch, h, mk); notesEl.append(el); els.set(id, el);
     }
     el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; 
     const lv = depthOf(id), k = COLORS[n.c];
@@ -140,6 +147,12 @@ function render() {
     el.style.setProperty('--fg', lv < 2 ? k.on : k.ink);
     el.classList.toggle('sel', sel.has(id));
     if (editing !== id && el.children[0].textContent !== n.text) el.children[0].textContent = n.text;
+    if (el.dataset.m !== String(n.m)) {
+      el.dataset.m = n.m;
+      const on = MARKS.filter(m => n.m & m[0]);
+      el.children[3].replaceChildren(...on.map(markEl));
+      el.style.setProperty('--mk', on.length ? (1.75 + 0.85 * (on.length - 1)) + 'em' : '0px');
+    }
     const key = n.url + '\n' + n.ses;
     if (el.dataset.links !== key) {
       el.dataset.links = key;
@@ -157,8 +170,10 @@ function render() {
   for (const b of ['bEdit', 'bChild', 'bUrl']) $(b).hidden = sel.size !== 1;
   $('bLink').hidden = sel.size < 2;
   $('bLink').textContent = allLinked() ? '線を外す' : '線でつなぐ';
-  $('colors').hidden = !sel.size;
+  $('colors').hidden = $('marks').hidden = !sel.size;
+  MARKS.forEach((m, i) => $('marks').children[i].setAttribute('aria-pressed', allMarked(m[0])));
 }
+const allMarked = v => sel.size > 0 && [...sel].every(i => live(i) && board.notes[i].m & v);
 const box = id => { const n = board.notes[id], e = els.get(id); return { x: n.x, y: n.y, w: e.offsetWidth, h: e.offsetHeight }; };
 function curve(a, b, fromRoot) {
   const ac = { x: a.x + a.w / 2, y: a.y + a.h / 2 }, bc = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
@@ -220,7 +235,7 @@ function select(ids) { sel = new Set(ids); selLink = null; render(); }
 function addNote(x, y, parent) {
   finishEdit(); pushUndo();
   const id = newId(), t = Date.now();
-  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '' };
+  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '', m: 0 };
   if (parent) board.links[linkId(parent, id)] = { t, a: parent, b: id };
   sel = new Set([id]); selLink = null; render();
   if (parent) placeChild(parent, id);
@@ -262,7 +277,7 @@ function finishEdit(keepEmpty) {
   if (el._before === text) undo.pop();
   if (n.text !== text) { n.text = text; n.t = Date.now(); }
   tx.textContent = text;
-  if (!text.trim() && !n.url && !n.ses && !keepEmpty) removeNotes([id]);
+  if (!text.trim() && !n.url && !n.ses && !n.m && !keepEmpty) removeNotes([id]);
   changed();
 }
 function removeNotes(ids) {
@@ -425,6 +440,16 @@ COLORS.forEach((c, i) => {
   const b = document.createElement('button'); b.style.background = c.main; b.setAttribute('aria-label', '色' + (i + 1));
   b.onclick = () => { finishEdit(true); pushUndo(); paint([...sel].filter(live), i); changed(); };
   $('colors').append(b);
+});
+MARKS.forEach(m => {
+  const b = document.createElement('button'); b.append(markEl(m)); b.title = m[3]; b.setAttribute('aria-label', m[3]);
+  b.onclick = () => {
+    finishEdit(true); pushUndo();
+    const off = allMarked(m[0]), t = Date.now();
+    for (const i of [...sel].filter(live)) { const n = board.notes[i]; n.m = off ? n.m & ~m[0] : n.m | m[0]; n.t = t; }
+    changed();
+  };
+  $('marks').append(b);
 });
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 let urlFor = null;
