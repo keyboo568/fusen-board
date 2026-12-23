@@ -1,30 +1,35 @@
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-family:"Yu Gothic UI","Hiragino Sans",system-ui,sans-serif;color:#2b2b2b;background:#eceef0}
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-family:"Noto Sans JP","Hiragino Sans","BIZ UDPGothic","Yu Gothic UI",system-ui,sans-serif;color:#1c1c33;background:#fff}
 [hidden]{display:none!important}
 #stage{position:fixed;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;outline:none}
 #world{position:absolute;left:0;top:0;transform-origin:0 0}
 #lines{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible}
 #lines path{fill:none}
-#lines .v{stroke:#8b949c;stroke-width:2;pointer-events:none}
-#lines .v.sel{stroke:#1769d2;stroke-width:4}
+#lines .v{stroke:#504db5;stroke-width:3;stroke-linecap:round;pointer-events:none}
+#lines .v.big{stroke-width:5}
+#lines .v.sel{stroke-width:7;stroke-dasharray:2 11}
 #lines .h{stroke:transparent;stroke-width:18;pointer-events:stroke;cursor:pointer}
-.note{position:absolute;width:max-content;min-width:64px;max-width:300px;padding:10px 12px;border-radius:3px;box-shadow:0 1px 4px rgba(0,0,0,.25);cursor:grab;font-size:15px;line-height:1.5}
-.note.sel{outline:3px solid #1769d2;outline-offset:1px}
+.note{position:absolute;width:max-content;min-width:56px;max-width:320px;padding:9px 13px;border-radius:10px;background:var(--bg);color:var(--fg);cursor:grab;font-size:15px;line-height:1.55}
+.note.branch{padding:12px 22px;font-size:19px;font-weight:700}
+.note.root{padding:20px 34px;font-size:30px;font-weight:700;line-height:1.35;max-width:460px}
+.note.sel{outline:3px solid var(--main);outline-offset:3px}
 .text{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.5em;outline:none}
 .note.editing{cursor:text}
 .note.editing .text{user-select:text;-webkit-user-select:text}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.chip{font-size:13px;padding:4px 9px;border-radius:12px;background:rgba(255,255,255,.75);color:#134f9e;text-decoration:none;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.handle{display:none;position:absolute;right:-13px;top:50%;margin-top:-10px;width:20px;height:20px;border-radius:50%;background:#1769d2;border:3px solid #fff;cursor:crosshair}
+.chip{font-size:13px;padding:4px 9px;border-radius:12px;background:rgba(255,255,255,.7);color:inherit;font-weight:500;text-decoration:none;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.branch .chip,.root .chip{background:rgba(255,255,255,.22)}
+.handle{display:none;position:absolute;right:-16px;top:50%;margin-top:-10px;width:20px;height:20px;border-radius:50%;background:var(--main);border:3px solid #fff;cursor:crosshair}
 .note.sel .handle{display:block}
-#marquee{position:absolute;border:1px solid #1769d2;background:rgba(23,105,210,.12);pointer-events:none}
+#marquee{position:absolute;border:1px solid #504db5;background:rgba(80,77,181,.1);pointer-events:none}
 #empty{position:absolute;top:45%;width:100%;text-align:center;color:#667;pointer-events:none;padding:0 20px}
-button{font:inherit;font-size:14px;min-height:38px;padding:6px 12px;border:1px solid #c5cad0;border-radius:6px;background:#fff;color:inherit;cursor:pointer;white-space:nowrap}
-button:hover{background:#f3f5f7}
-button:focus-visible,input:focus-visible{outline:2px solid #1769d2;outline-offset:1px}
-button.main{background:#1769d2;border-color:#1769d2;color:#fff}
+button{font:inherit;font-size:14px;min-height:38px;padding:6px 12px;border:1px solid #e2e2ec;border-radius:10px;background:#fff;color:inherit;cursor:pointer;white-space:nowrap}
+button:hover{background:#f3f3fa}
+button.main:hover{background:#403d9c}
+button:focus-visible,input:focus-visible{outline:2px solid #504db5;outline-offset:1px}
+button.main{background:#504db5;border-color:#504db5;color:#fff}
 button.danger{color:#b3261e}
-button[aria-pressed=true]{background:#dbe8fa;border-color:#1769d2}
+button[aria-pressed=true]{background:#dcdcef;border-color:#504db5}
 #top,#tools{position:fixed;left:8px;right:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;pointer-events:none}
 #top>*,#tools>*{pointer-events:auto}
 #top{top:calc(8px + env(safe-area-inset-top))}
@@ -32,10 +37,10 @@ button[aria-pressed=true]{background:#dbe8fa;border-color:#1769d2}
 #bSet{margin-left:auto}
 #dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#9aa1a8;margin-right:6px}
 #dot.ok{background:#2a9d4a}#dot.busy{background:#e0a100}#dot.err{background:#c62828}
-#count{background:#fff;border-radius:6px;padding:8px 10px;font-size:13px}
-#colors{display:flex;gap:5px;background:#fff;border:1px solid #c5cad0;border-radius:6px;padding:4px}
-#colors button{width:28px;min-height:28px;padding:0;border-radius:50%}
-dialog{border:0;border-radius:10px;padding:20px;width:min(440px,calc(100vw - 24px));box-shadow:0 8px 40px rgba(0,0,0,.3)}
+#count{background:#fff;border-radius:10px;padding:8px 10px;font-size:13px}
+#colors{display:flex;gap:6px;background:#fff;border:1px solid #e2e2ec;border-radius:10px;padding:4px 7px}
+#colors button{border:0;width:28px;min-height:28px;padding:0;border-radius:50%}
+dialog{border:0;border-radius:16px;color:inherit;padding:20px;width:min(440px,calc(100vw - 24px));box-shadow:0 8px 40px rgba(0,0,0,.3)}
 dialog::backdrop{background:rgba(0,0,0,.35)}
 dialog h2{font-size:17px;margin:0 0 12px}
 label{display:block;font-size:13px;margin-bottom:12px}

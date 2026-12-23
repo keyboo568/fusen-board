@@ -1,7 +1,17 @@
 'use strict';
-const VERSION = '1.00';
+const VERSION = '1.01';
 const FILE = 'board.json';
-const COLORS = ['#fff2a8', '#ffd3d8', '#cdeccf', '#cfe4fb', '#e5d8f7', '#ffffff'];
+// main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
+const COLORS = [
+  { main: '#e8cf4a', on: '#2e2800', tint: '#fcf5d8', ink: '#4d4410' },
+  { main: '#de5443', on: '#ffffff', tint: '#f9dedb', ink: '#5e1a12' },
+  { main: '#439d6b', on: '#ffffff', tint: '#def0e5', ink: '#1f5136' },
+  { main: '#5b6ff5', on: '#ffffff', tint: '#dfe3fd', ink: '#1a2468' },
+  { main: '#504db5', on: '#ffffff', tint: '#dcdcef', ink: '#211f52' },
+  { main: '#070728', on: '#ffffff', tint: '#ececf1', ink: '#1c1c33' },
+  { main: '#e3a25a', on: '#24170a', tint: '#faebde', ink: '#54351a' }
+];
+const BASE = 5, BRANCH = [4, 1, 3, 6, 2, 0];
 const K = { board: 'fusen.board', cfg: 'fusen.cfg', view: 'fusen.view' };
 const $ = id => document.getElementById(id);
 const stage = $('stage'), world = $('world'), svg = $('lines'), notesEl = $('notes');
@@ -42,6 +52,33 @@ const newId = () => crypto.randomUUID().slice(0, 13);
 const live = id => { const n = board.notes[id]; return n && !n.d ? n : null; };
 const liveIds = () => Object.keys(board.notes).filter(live);
 const liveLinks = () => Object.entries(board.links).filter(([, l]) => !l.d && live(l.a) && live(l.b));
+// 中心=0、枝=1、その先=2以上。線のない付箋は 2 扱い
+let depth = new Map();
+function calcDepth() {
+  const kids = new Map(), child = new Set();
+  for (const [, l] of liveLinks()) { kids.set(l.a, [...(kids.get(l.a) || []), l.b]); child.add(l.b); }
+  depth = new Map();
+  let q = [...kids.keys()].filter(i => !child.has(i));
+  q.forEach(i => depth.set(i, 0));
+  while (q.length) { const i = q.shift(); for (const k of kids.get(i) || []) if (!depth.has(k)) { depth.set(k, depth.get(i) + 1); q.push(k); } }
+}
+const depthOf = id => depth.has(id) ? depth.get(id) : 2;
+function childColor(id) {
+  const c = board.notes[id].c;
+  if (c !== BASE) return c;
+  const used = liveLinks().filter(([, l]) => l.a === id).map(([, l]) => board.notes[l.b].c);
+  return BRANCH.find(b => !used.includes(b)) ?? BRANCH[used.length % BRANCH.length];
+}
+function paint(ids, c) {
+  const t = Date.now();
+  for (const id of ids) {
+    const old = board.notes[id].c, seen = new Set([id]), q = [id];
+    while (q.length) {
+      const i = q.pop(); Object.assign(board.notes[i], { c, t });
+      if (old !== BASE) for (const [, l] of liveLinks()) if (l.a === i && !seen.has(l.b) && board.notes[l.b].c === old) { seen.add(l.b); q.push(l.b); }
+    }
+  }
+}
 const linkId = (a, b) => [a, b].sort().join('_');
 
 function changed() { store(K.board, board); render(); scheduleSync(); }
@@ -83,6 +120,7 @@ function chip(href, label) {
 
 // ---- 表示 ----
 function render() {
+  calcDepth();
   for (const [id, el] of els) if (!live(id)) { if (editing === id) editing = null; el.remove(); els.delete(id); sel.delete(id); }
   for (const id of liveIds()) {
     const n = board.notes[id];
@@ -94,14 +132,19 @@ function render() {
       const h = document.createElement('div'); h.className = 'handle'; h.title = 'ドラッグして他の付箋につなぐ';
       el.append(tx, ch, h); notesEl.append(el); els.set(id, el);
     }
-    el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; el.style.background = COLORS[n.c];
+    el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; 
+    const lv = depthOf(id), k = COLORS[n.c];
+    el.classList.toggle('root', lv === 0); el.classList.toggle('branch', lv === 1);
+    el.style.setProperty('--main', k.main);
+    el.style.setProperty('--bg', lv < 2 ? k.main : k.tint);
+    el.style.setProperty('--fg', lv < 2 ? k.on : k.ink);
     el.classList.toggle('sel', sel.has(id));
     if (editing !== id && el.children[0].textContent !== n.text) el.children[0].textContent = n.text;
     const key = n.url + '\n' + n.ses;
     if (el.dataset.links !== key) {
       el.dataset.links = key;
       const list = [], u = safeUrl(n.url), s = sessionUrl(n.ses);
-      if (u) list.push(chip(u, '🔗 ' + new URL(u).hostname));
+      if (u) list.push(chip(u, new URL(u).hostname + ' ↗'));
       if (s) list.push(chip(s, '▶ Claudeを開く'));
       el.children[1].replaceChildren(...list);
       el.children[1].hidden = !list.length;
@@ -117,12 +160,16 @@ function render() {
   $('colors').hidden = !sel.size;
 }
 const box = id => { const n = board.notes[id], e = els.get(id); return { x: n.x, y: n.y, w: e.offsetWidth, h: e.offsetHeight }; };
-function curve(a, b) {
+function curve(a, b, fromRoot) {
   const ac = { x: a.x + a.w / 2, y: a.y + a.h / 2 }, bc = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
-  const dx = bc.x - ac.x, dy = bc.y - ac.y;
-  if (Math.abs(dx) > (a.w + b.w) / 2) {
-    const s = Math.sign(dx), x1 = ac.x + s * a.w / 2, x2 = bc.x - s * b.w / 2, m = (x1 + x2) / 2;
-    return `M${x1} ${ac.y}C${m} ${ac.y} ${m} ${bc.y} ${x2} ${bc.y}`;
+  const dx = bc.x - ac.x, dy = bc.y - ac.y, gap = Math.abs(dx) - (a.w + b.w) / 2;
+  if (gap > 0) {
+    const s = Math.sign(dx), x1 = ac.x + s * a.w / 2, x2 = bc.x - s * b.w / 2;
+    if (Math.abs(dy) < 6) return `M${x1} ${ac.y}L${x2} ${bc.y}`;
+    // 中心からは大きな弧、枝からは角の丸いカギ線
+    if (fromRoot) return `M${ac.x} ${ac.y}Q${ac.x + dx * 0.12} ${bc.y} ${x2} ${bc.y}`;
+    const m = x1 + s * Math.min(24, gap / 2), v = Math.sign(dy), r = Math.min(12, gap / 2, Math.abs(dy) / 2);
+    return `M${x1} ${ac.y}L${m - s * r} ${ac.y}Q${m} ${ac.y} ${m} ${ac.y + v * r}L${m} ${bc.y - v * r}Q${m} ${bc.y} ${m + s * r} ${bc.y}L${x2} ${bc.y}`;
   }
   const s = Math.sign(dy) || 1, y1 = ac.y + s * a.h / 2, y2 = bc.y - s * b.h / 2, m = (y1 + y2) / 2;
   return `M${ac.x} ${y1}C${ac.x} ${m} ${bc.x} ${m} ${bc.x} ${y2}`;
@@ -135,8 +182,10 @@ function path(d, cls, id) {
 function drawLines(temp) {
   const out = [];
   for (const [id, l] of liveLinks()) {
-    const d = curve(box(l.a), box(l.b));
-    out.push(path(d, 'h', id), path(d, 'v' + (selLink === id ? ' sel' : '')));
+    const root = depthOf(l.a) === 0, d = curve(box(l.a), box(l.b), root);
+    const v = path(d, 'v' + (root ? ' big' : '') + (selLink === id ? ' sel' : ''));
+    v.style.stroke = COLORS[board.notes[l.b].c].main;
+    out.push(path(d, 'h', id), v);
   }
   if (temp) out.push(path(temp, 'v sel'));
   svg.replaceChildren(...out);
@@ -171,23 +220,28 @@ function select(ids) { sel = new Set(ids); selLink = null; render(); }
 function addNote(x, y, parent) {
   finishEdit(); pushUndo();
   const id = newId(), t = Date.now();
-  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? board.notes[parent].c : 0, text: '', url: '', ses: '' };
+  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '' };
   if (parent) board.links[linkId(parent, id)] = { t, a: parent, b: id };
-  sel = new Set([id]); selLink = null; changed(); reveal(id); startEdit(id);
+  sel = new Set([id]); selLink = null; render();
+  if (parent) placeChild(parent, id);
+  changed(); reveal(id); startEdit(id);
 }
 function addAtCenter() {
   const p = toWorld(innerWidth / 2 - 40, innerHeight / 2 - 60);
   while (liveIds().some(i => Math.abs(board.notes[i].x - p.x) < 15 && Math.abs(board.notes[i].y - p.y) < 15)) { p.x += 24; p.y += 24; }
   addNote(p.x, p.y);
 }
+// 子がつくと親の表示が大きくなるので、描画した後の大きさで位置を決める
+function placeChild(parent, id) {
+  const p = box(parent), c = box(id), x = p.x + p.w + 70;
+  let y = p.y + (p.h - c.h) / 2;
+  const boxes = liveIds().filter(i => i !== id && i !== parent).map(box).sort((a, b) => a.y - b.y);
+  for (const b of boxes) if (x < b.x + b.w + 10 && x + 120 > b.x && y < b.y + b.h + 14 && y + c.h + 14 > b.y) y = b.y + b.h + 16;
+  Object.assign(board.notes[id], { x: Math.round(x), y: Math.round(y) });
+}
 function addChild(id) {
   finishEdit(true);
-  if (!live(id)) return;
-  const p = box(id), x = p.x + p.w + 70;
-  let y = p.y;
-  const boxes = liveIds().filter(i => i !== id).map(box).sort((a, b) => a.y - b.y);
-  for (const b of boxes) if (x < b.x + b.w + 10 && x + 120 > b.x && y < b.y + b.h + 14 && y + 46 > b.y) y = b.y + b.h + 16;
-  addNote(x, y, id);
+  if (live(id)) addNote(board.notes[id].x, board.notes[id].y, id);
 }
 function startEdit(id) {
   if (editing === id) return;
@@ -368,8 +422,8 @@ $('bChild').onclick = () => { if (sel.size === 1) addChild([...sel][0]); };
 $('bLink').onclick = toggleLink;
 $('bDel').onclick = del;
 COLORS.forEach((c, i) => {
-  const b = document.createElement('button'); b.style.background = c; b.setAttribute('aria-label', '色' + (i + 1));
-  b.onclick = () => { finishEdit(true); pushUndo(); for (const id of sel) if (live(id)) Object.assign(board.notes[id], { c: i, t: Date.now() }); changed(); };
+  const b = document.createElement('button'); b.style.background = c.main; b.setAttribute('aria-label', '色' + (i + 1));
+  b.onclick = () => { finishEdit(true); pushUndo(); paint([...sel].filter(live), i); changed(); };
   $('colors').append(b);
 });
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
