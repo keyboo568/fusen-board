@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.06';
+const VERSION = '1.08';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -460,7 +460,7 @@ stage.addEventListener('pointermove', e => {
   if (!g.moved) {
     if (Math.hypot(dx, dy) < (e.pointerType === 'touch' ? 8 : 4)) return;
     g.moved = true;
-    if (g.k === 'move') { pushUndo(); const all = new Set(sel); for (const i of sel) if (live(i) && board.notes[i].f) for (const k of under(i)) if (hidden.has(k)) all.add(k); g.from = [...all].filter(live).map(i => [i, board.notes[i].x, board.notes[i].y]); }
+    if (g.k === 'move') { pushUndo(); const all = new Set(sel); /* 配下も一緒に動かす。Altを押していれば選んだ付箋だけ（折りたたみ中の配下は動かす） */ for (const i of sel) if (live(i)) for (const k of under(i)) if (!e.altKey || (board.notes[i].f && hidden.has(k))) all.add(k); g.from = [...all].filter(live).map(i => [i, board.notes[i].x, board.notes[i].y]); }
   }
   if (g.k === 'pan') { view.x = g.v.x + dx; view.y = g.v.y + dy; applyView(); }
   if (g.k === 'move') {
