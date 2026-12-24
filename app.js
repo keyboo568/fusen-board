@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.08';
+const VERSION = '1.09';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -37,7 +37,8 @@ function clean(b) {
     const n = b.notes[id];
     if (n.d) { if (n.t > old) out.notes[id] = { t: num(n.t), d: 1 }; continue; }
     out.notes[id] = { t: num(n.t), x: num(n.x), y: num(n.y), c: COLORS[n.c] ? n.c : 0,
-      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 15, f: n.f ? 1 : 0, s: String(n.s || 'main') };
+      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 15, f: n.f ? 1 : 0, s: String(n.s || 'main'), list: 0 };
+    if (Array.isArray(n.list)) setList(out.notes[id], n.list.map(i => [i && i[0] ? 1 : 0, String(i && i[1] || '')]));
   }
   for (const id of Object.keys(b.links || {}).sort()) {
     const l = b.links[id];
@@ -52,6 +53,8 @@ function clean(b) {
   if (!Object.values(out.sheets).some(s => !s.d)) out.sheets.main = { t: out.sheets.main ? out.sheets.main.t + 1 : 0, name: 'シート1', o: 0 };
   return out;
 }
+// タスク枠は list に [チェック済みか, 文字] を並べて持つ。text はいつも list をつないだもの
+function setList(n, list) { n.list = list.length ? list : [[0, '']]; n.text = n.list.map(i => i[1]).join('\n'); }
 function merge(a, b) {
   const r = { notes: { ...a.notes }, links: { ...a.links }, sheets: { ...a.sheets } };
   for (const k of ['notes', 'links', 'sheets']) for (const id in b[k])
@@ -195,7 +198,7 @@ function render() {
     const folded = !!n.f && parents.has(id);
     el.classList.toggle('folded', folded);
     if (folded) el.children[4].textContent = '＋' + under(id).size;
-    if (editing !== id && el.children[0].textContent !== n.text) el.children[0].textContent = n.text;
+    if (editing !== id) showText(el, n);
     if (el.dataset.m !== String(n.m)) {
       el.dataset.m = n.m;
       const on = MARKS.filter(m => n.m & m[0]);
@@ -217,6 +220,7 @@ function render() {
   $('tools').hidden = !sel.size && !selLink;
   $('count').textContent = selLink ? '線を選択中' : sel.size + '枚';
   for (const b of ['bEdit', 'bChild', 'bUrl']) $(b).hidden = sel.size !== 1;
+  $('bTask').hidden = !sel.size; $('bTask').textContent = allTask() ? 'ふつうの付箋に戻す' : 'タスクにする';
   $('bFold').hidden = ![...sel].some(i => parents.has(i));
   $('bFold').textContent = allFolded() ? 'ひらく' : '折りたたむ';
   $('bLink').hidden = sel.size < 2;
@@ -226,6 +230,62 @@ function render() {
 }
 const allMarked = v => sel.size > 0 && [...sel].every(i => live(i) && board.notes[i].m & v);
 const box = id => { const n = board.notes[id], e = els.get(id); return { x: n.x, y: n.y, w: e.offsetWidth, h: e.offsetHeight }; };
+// ---- タスク枠 ----
+const textKey = n => n.list ? 'L' + JSON.stringify(n.list) : 'T' + n.text;
+function itemEl(done, text) {
+  const d = document.createElement('div'); d.className = 'item' + (done ? ' done' : '') + (text ? '' : ' blank');
+  text ? d.textContent = text : d.append(document.createElement('br')); return d;
+}
+function showText(el, n) {
+  const key = textKey(n); if (el._shown === key) return;
+  const tx = el.children[0]; el._shown = key;
+  if (n.list) tx.replaceChildren(...n.list.map(i => itemEl(...i))); else tx.textContent = n.text;
+}
+// 編集中の画面の文字を付箋に写す
+function readInto(n, tx) {
+  if (n.list) setList(n, [...tx.childNodes].map(c => [c.classList && c.classList.contains('done') ? 1 : 0, c.nodeType === 1 ? readText(c) : c.textContent]));
+  else n.text = readText(tx);
+}
+const caretItem = () => { const a = getSelection().anchorNode, e = a && (a.nodeType === 1 ? a : a.parentElement); return e && e.closest('.item'); };
+// 全部消したときなどに、項目の外へ出た文字を項目に入れ直す
+function tidyItems(tx) {
+  const s = getSelection(), a = s.anchorNode, o = s.anchorOffset;
+  let last = null, fixed = false;
+  for (const c of [...tx.childNodes]) {
+    if (c.nodeName === 'DIV') { c.classList.add('item'); last = null; continue; }
+    if (!last) { last = document.createElement('div'); last.className = 'item'; c.before(last); }
+    last.append(c); fixed = true;
+  }
+  if (!tx.firstChild) { tx.append(itemEl(0, '')); s.collapse(tx.firstChild, 0); }
+  else if (fixed && a !== tx && tx.contains(a)) s.collapse(a, o);
+  else if (fixed) { s.selectAllChildren(tx.lastChild); s.collapseToEnd(); }
+  for (const c of tx.querySelectorAll('[style]')) c.removeAttribute('style'); // 項目をつなげたときにブラウザが付ける色を外す
+  if (tx.children.length === 1 && !readText(tx.firstChild)) tx.firstChild.classList.remove('done');
+}
+// 押した所がチェックボックスなら、その項目を返す
+function itemAt(el, x, y) {
+  return [...el.querySelectorAll('.item')].find(d => {
+    const r = d.getBoundingClientRect(), em = parseFloat(getComputedStyle(d).fontSize) * view.s;
+    return x > r.left - 6 && x < r.left + 1.5 * em && y >= r.top && y < Math.min(r.bottom, r.top + 1.6 * em) && (el.classList.contains('editing') || !d.classList.contains('blank'));
+  });
+}
+function toggleItem(id, i) {
+  const n = live(id); if (!n || !n.list || !n.list[i]) return;
+  pushUndo(); setList(n, n.list.map((v, k) => k === i ? [v[0] ? 0 : 1, v[1]] : v)); n.t = Date.now(); changed();
+}
+const allTask = () => sel.size > 0 && [...sel].every(i => live(i) && board.notes[i].list);
+function toggleTask() {
+  const was = editing; finishEdit(true); pushUndo();
+  const off = allTask(), t = Date.now();
+  for (const i of [...sel].filter(live)) {
+    const n = board.notes[i];
+    if (off) n.list = 0; else if (!n.list) setList(n, n.text.split('\n').map(s => [0, s])); else continue;
+    n.t = t;
+  }
+  changed();
+  const one = sel.size === 1 && [...sel][0];
+  if (one && (was === one || !board.notes[one].text)) startEdit(one);
+}
 function curve(a, b, fromRoot) {
   const ac = { x: a.x + a.w / 2, y: a.y + a.h / 2 }, bc = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
   const dx = bc.x - ac.x, dy = bc.y - ac.y, gap = Math.abs(dx) - (a.w + b.w) / 2;
@@ -287,7 +347,7 @@ function select(ids) { sel = new Set(ids); selLink = null; render(); }
 function addNote(x, y, parent) {
   finishEdit(); pushUndo();
   const id = newId(), t = Date.now(), alone = parent && !liveLinks().some(([, l]) => l.a === parent || l.b === parent);
-  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '', m: 0, f: 0, s: cur };
+  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '', m: 0, f: 0, s: cur, list: 0 };
   if (parent) board.links[linkId(parent, id)] = { t, a: parent, b: id };
   sel = new Set([id]); selLink = null; render();
   if (parent) { if (alone) settle(parent); placeChild(parent, id); els.get(id)._auto = true; }
@@ -321,22 +381,23 @@ function startEdit(id) {
   if (editing === id) return;
   finishEdit();
   const el = els.get(id), tx = el.children[0];
-  editing = id; pushUndo(); el._before = board.notes[id].text;
+  editing = id; pushUndo(); el._before = textKey(board.notes[id]);
   el.classList.add('editing'); tx.contentEditable = 'true'; tx.focus();
-  const r = document.createRange(); r.selectNodeContents(tx); r.collapse(false);
+  const r = document.createRange(); r.selectNodeContents(board.notes[id].list ? tx.lastChild : tx); r.collapse(board.notes[id].list && !readText(tx.lastChild));
   const s = getSelection(); s.removeAllRanges(); s.addRange(r);
 }
 function readText(tx) { return tx.innerText.replace(/\r/g, '').replace(/\n$/, ''); }
 function finishEdit(keepEmpty) {
   if (!editing) return;
   const id = editing, el = els.get(id), n = live(id); editing = null;
-  const tx = el.children[0], text = readText(tx);
+  const tx = el.children[0], work = n && { list: n.list, text: '' };
+  if (n) { readInto(work, tx); while (work.list && work.list.length > 1 && !work.list.at(-1)[1].trim()) setList(work, work.list.slice(0, -1)); }
   tx.contentEditable = 'false'; el.classList.remove('editing'); tx.blur(); getSelection().removeAllRanges();
   if (!n) return;
-  if (el._before === text) undo.pop();
-  if (n.text !== text) { n.text = text; n.t = Date.now(); }
-  tx.textContent = text;
-  if (!text.trim() && !n.url && !n.ses && !n.m && !keepEmpty) removeNotes([id]);
+  if (el._before === textKey(work)) undo.pop();
+  if (textKey(n) !== textKey(work)) { Object.assign(n, work); n.t = Date.now(); }
+  el._shown = null; showText(el, n);
+  if (!n.text.trim() && !n.url && !n.ses && !n.m && !keepEmpty) removeNotes([id]);
   else if (el._auto) settle(id);
   el._auto = false;
   changed();
@@ -428,7 +489,11 @@ stage.addEventListener('contextmenu', e => { if (!e.target.closest('.editing,.ch
 stage.addEventListener('pointerdown', e => {
   if (e.target.closest('.chip,.fold')) return;
   const el = e.target.closest('.note'), id = el && el.dataset.id;
-  if (id && id === editing && !e.target.closest('.handle')) return;
+  if (id && id === editing && !e.target.closest('.handle')) {
+    const d = e.button === 0 && itemAt(el, e.clientX, e.clientY);
+    if (d) { e.preventDefault(); d.classList.toggle('done'); saveEdit(); }
+    return;
+  }
   e.preventDefault(); finishEdit();
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { stage.setPointerCapture(e.pointerId); } catch {}
@@ -440,6 +505,7 @@ stage.addEventListener('pointerdown', e => {
   if (id && live(id)) {
     if (e.target.closest('.handle')) { g.k = 'link'; return; }
     g.k = 'move'; g.was = sel.has(id);
+    const d = !add && itemAt(el, e.clientX, e.clientY); if (d) g.box = [...d.parentNode.children].indexOf(d);
     if (!g.was) select(add ? [...sel, id] : [id]);
     return;
   }
@@ -493,6 +559,7 @@ function up(e) {
   }
   if (q.menu && !q.moved) return openMenu(e.clientX, e.clientY, q.menu);
   if (q.moved || q.pan || q.k === 'none') return;
+  if (q.box >= 0) { lastTap = { t: 0 }; return toggleItem(q.id, q.box); }
   const now = Date.now(), dbl = now - lastTap.t < 380 && lastTap.id === q.id && Math.hypot(q.x - lastTap.x, q.y - lastTap.y) < 24;
   lastTap = dbl ? { t: 0 } : { t: now, id: q.id, x: q.x, y: q.y };
   if (q.id) {
@@ -512,14 +579,27 @@ stage.addEventListener('wheel', e => {
   view.x -= (e.shiftKey ? e.deltaY : e.deltaX) * u; if (!e.shiftKey) view.y -= e.deltaY * u; applyView();
 }, { passive: false });
 
-notesEl.addEventListener('input', () => {
+function saveEdit() {
   const n = editing && live(editing); if (!n) return;
-  n.text = readText(els.get(editing).children[0]); n.t = Date.now();
+  readInto(n, els.get(editing).children[0]); n.t = Date.now();
   store(K.board, board); drawLines(); scheduleSync();
+}
+const editingList = () => editing && live(editing) && live(editing).list;
+notesEl.addEventListener('input', e => {
+  if (editingList() && !e.isComposing) {
+    tidyItems(els.get(editing).children[0]);
+    // 改行で増えた項目はチェックなしから始める（行の頭で改行したときは、前にできた空の項目のほう）
+    const d = e.inputType === 'insertParagraph' && caretItem(), p = d && d.previousElementSibling;
+    if (d) (readText(d) && p && !readText(p) ? p : d).classList.remove('done');
+  }
+  saveEdit();
 });
+notesEl.addEventListener('compositionend', () => { if (editingList()) { tidyItems(els.get(editing).children[0]); saveEdit(); } });
 notesEl.addEventListener('paste', e => {
   if (!editing) return;
-  e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+  e.preventDefault(); const text = e.clipboardData.getData('text/plain');
+  if (!editingList()) return document.execCommand('insertText', false, text);
+  text.replace(/\r/g, '').replace(/\n+$/, '').split('\n').forEach((s, i) => { if (i) document.execCommand('insertParagraph'); if (s) document.execCommand('insertText', false, s); });
 });
 notesEl.addEventListener('drop', e => e.preventDefault());
 
@@ -529,9 +609,9 @@ addEventListener('keydown', e => {
   const ctrl = e.ctrlKey || e.metaKey, one = sel.size === 1 ? [...sel][0] : null;
   if (e.key === 'Tab' && !e.shiftKey && !ctrl && (editing || one)) { e.preventDefault(); return addChild(editing || one); }
   if (editing) {
-    // Enterで確定、Shift/Ctrl+Enterで改行。スマホはShiftが使えないのでEnterは改行のまま
+    // Enterで確定（タスク枠では次のチェック）、Shift/Ctrl+Enterで改行。スマホはShiftが使えないのでEnterは改行のまま
     if (e.key === 'Enter' && (e.shiftKey || ctrl)) { e.preventDefault(); document.execCommand('insertLineBreak'); }
-    else if (e.key === 'Escape' || (e.key === 'Enter' && !MOBILE)) { e.preventDefault(); if (e.repeat) return; const id = editing; finishEdit(); select(live(id) ? [id] : []); }
+    else if (e.key === 'Escape' || (e.key === 'Enter' && !MOBILE && !editingList())) { e.preventDefault(); if (e.repeat) return; const id = editing; finishEdit(); select(live(id) ? [id] : []); }
     return;
   }
   if (e.target.closest('button,a') && (e.key === 'Enter' || e.key === ' ')) return;
@@ -553,6 +633,7 @@ $('bUndo').onclick = doUndo;
 $('bFit').onclick = fit;
 $('bEdit').onclick = () => { if (sel.size === 1) startEdit([...sel][0]); };
 $('bChild').onclick = () => { if (sel.size === 1) addChild([...sel][0]); };
+$('bTask').onclick = toggleTask;
 $('bFold').onclick = () => setFold([...sel], allFolded() ? 0 : 1);
 $('bLink').onclick = toggleLink;
 $('bDel').onclick = del;
@@ -611,7 +692,7 @@ function openMenu(x, y, on) {
   else { select([]); if (on.line) { selLink = on.line; render(); } }
   const list = [];
   if (sel.size) {
-    for (const [b, label] of [['bEdit', '編集'], ['bUrl', 'リンクをつける'], ['bChild', 'つながる付箋を追加'], ['bFold', $('bFold').textContent], ['bLink', $('bLink').textContent]])
+    for (const [b, label] of [['bEdit', '編集'], ['bTask', $('bTask').textContent], ['bUrl', 'リンクをつける'], ['bChild', 'つながる付箋を追加'], ['bFold', $('bFold').textContent], ['bLink', $('bLink').textContent]])
       if (!$(b).hidden) list.push(item(label, () => $(b).click()));
     for (const from of ['marks', 'colors']) {
       const row = document.createElement('div'); row.className = 'mrow';

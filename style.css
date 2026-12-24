@@ -14,6 +14,12 @@ html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-fam
 .note.root{--px:34px;--py:20px;font-size:30px;font-weight:700;line-height:1.35;max-width:460px}
 .note.sel{outline:3px solid var(--main);outline-offset:3px}
 .text{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.5em;outline:none}
+.item{position:relative;padding-left:1.6em}
+.item::before{content:"";position:absolute;box-sizing:border-box;left:0;top:.21em;width:1.13em;height:1.13em;display:grid;place-items:center;border:.11em solid var(--fg);border-radius:.22em;color:var(--fg);font-weight:700;line-height:1;cursor:pointer;opacity:.75}
+.item.done{color:color-mix(in srgb,var(--fg) 45%,transparent);text-decoration:line-through}
+.item.done::before{content:"✓"}
+.root .item::before{top:.14em;width:1.07em;height:1.07em}
+.note:not(.editing) .item.blank::before{display:none}
 .note.editing{cursor:text;z-index:2}
 .note.away{visibility:hidden}
 .fold{display:none;position:absolute;left:100%;top:50%;transform:translateY(-50%);margin-left:9px;min-height:28px;padding:2px 10px;border:2px solid var(--main);border-radius:14px;background:#fff;color:#1c1c33;font-size:13px;font-weight:700;line-height:1.2}
