@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.10';
+const VERSION = '1.11';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -262,35 +262,16 @@ function tidyItems(tx) {
   for (const c of tx.querySelectorAll('[style]')) c.removeAttribute('style'); // 項目をつなげたときにブラウザが付ける色を外す
   if (tx.children.length === 1 && !readText(tx.firstChild)) tx.firstChild.classList.remove('done');
 }
-// 押した所がチェックボックス（grip なら並び替えのつまみ）なら、その項目を返す
-function itemAt(el, x, y, grip) {
+// 押した所がチェックボックスなら、その項目を返す
+function itemAt(el, x, y) {
   return [...el.querySelectorAll('.item')].find(d => {
     const r = d.getBoundingClientRect(), em = parseFloat(getComputedStyle(d).fontSize) * view.s;
-    const [a, b] = grip ? [r.left - 6, r.left + 0.85 * em] : [r.left + 0.85 * em, r.left + 2.4 * em];
-    return x >= a && x < b && y >= r.top && y < Math.min(r.bottom, r.top + 1.6 * em) && (el.classList.contains('editing') || !d.classList.contains('blank'));
+    return x > r.left - 6 && x < r.left + 1.5 * em && y >= r.top && y < Math.min(r.bottom, r.top + 1.6 * em) && (el.classList.contains('editing') || !d.classList.contains('blank'));
   });
 }
 function toggleItem(id, i) {
   const n = live(id); if (!n || !n.list || !n.list[i]) return;
   pushUndo(); setList(n, n.list.map((v, k) => k === i ? [v[0] ? 0 : 1, v[1]] : v)); n.t = Date.now(); changed();
-}
-// つまみのドラッグ中：入る位置（項目の番号）を出して線を引く。付箋の外なら -1
-function sortMove(q, x, y) {
-  const el = els.get(q.id), r = el.getBoundingClientRect(), items = [...el.querySelectorAll('.item')];
-  sortClear(); q.to = -1;
-  if (items[q.sort]) items[q.sort].classList.add('lift');
-  if (x < r.left - 30 || x > r.right + 30 || y < r.top - 20 || y > r.bottom + 20) return;
-  q.to = items.filter(d => { const b = d.getBoundingClientRect(); return y > (b.top + b.bottom) / 2; }).length;
-  if (q.to < items.length) items[q.to].classList.add('drop'); else items.at(-1).classList.add('dropend');
-}
-function sortClear() { for (const d of notesEl.querySelectorAll('.lift,.drop,.dropend')) d.classList.remove('lift', 'drop', 'dropend'); }
-function sortEnd(q) {
-  const n = live(q.id); sortClear();
-  if (!n || textKey(n) !== q.key || q.to < 0 || q.to === q.sort || q.to === q.sort + 1) return render();
-  pushUndo();
-  const list = n.list.slice(), [v] = list.splice(q.sort, 1);
-  list.splice(q.to > q.sort ? q.to - 1 : q.to, 0, v);
-  setList(n, list); n.t = Date.now(); changed();
 }
 const allTask = () => sel.size > 0 && [...sel].every(i => live(i) && board.notes[i].list);
 function toggleTask() {
@@ -516,7 +497,7 @@ stage.addEventListener('pointerdown', e => {
   e.preventDefault(); finishEdit();
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { stage.setPointerCapture(e.pointerId); } catch {}
-  if (pts.size === 2) { if (g && g.k === 'mark') $('marquee').hidden = true; sortClear(); if (g && g.k === 'move' && g.moved) changed(); g = { k: 'pinch', m: mid(), s: view.s }; return; }
+  if (pts.size === 2) { if (g && g.k === 'mark') $('marquee').hidden = true; if (g && g.k === 'move' && g.moved) changed(); g = { k: 'pinch', m: mid(), s: view.s }; return; }
   if (pts.size > 2) return;
   const touch = e.pointerType === 'touch', add = e.shiftKey || e.ctrlKey || e.metaKey || selectMode;
   g = { x: e.clientX, y: e.clientY, moved: false, add, id };
@@ -526,8 +507,6 @@ stage.addEventListener('pointerdown', e => {
     g.k = 'move'; g.was = sel.has(id);
     const d = !add && itemAt(el, e.clientX, e.clientY); if (d) g.box = [...d.parentNode.children].indexOf(d);
     if (!g.was) select(add ? [...sel, id] : [id]);
-    const h = !add && itemAt(el, e.clientX, e.clientY, true);
-    if (h) { g.k = 'sort'; g.sort = [...h.parentNode.children].indexOf(h); g.to = -1; g.key = textKey(live(id)); }
     return;
   }
   const line = e.target.dataset && e.target.dataset.link;
@@ -555,7 +534,6 @@ stage.addEventListener('pointermove', e => {
     for (const [i, x, y] of g.from) { const n = live(i); if (n) { n.x = Math.round(x + dx / view.s); n.y = Math.round(y + dy / view.s); n.t = t; } }
     render();
   }
-  if (g.k === 'sort') sortMove(g, e.clientX, e.clientY);
   if (g.k === 'link') {
     const a = box(g.id), p = toWorld(e.clientX, e.clientY);
     drawLines(`M${a.x + a.w} ${a.y + a.h / 2}L${p.x} ${p.y}`);
@@ -573,7 +551,6 @@ function up(e) {
   if (q.k === 'pinch') { if (!pts.size) g = null; return; }
   g = null; $('marquee').hidden = true;
   if (q.k === 'move' && q.moved) return changed();
-  if (q.k === 'sort' && q.moved) { if (e.type === 'pointercancel') q.to = -1; return sortEnd(q); }
   if (e.type === 'pointercancel') return render();
   if (q.k === 'link') {
     const o = document.elementFromPoint(e.clientX, e.clientY), t = o && o.closest('.note');
