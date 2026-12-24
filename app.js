@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.05';
+const VERSION = '1.06';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -11,10 +11,10 @@ const COLORS = [
   { main: '#070728', on: '#ffffff', tint: '#ececf1', ink: '#1c1c33' },
   { main: '#e3a25a', on: '#24170a', tint: '#faebde', ink: '#54351a' }
 ];
-// 印は足し算で持つ（1=赤丸 2=① 4=チェック）
-const MARKS = [[1, 'red', '', '赤丸'], [2, 'one', '1', '優先の1'], [4, 'check', '✓', 'チェック']];
+// 印は足し算で持つ（1=赤丸 2=① 4=チェック 8=星）
+const MARKS = [[1, 'red', '', '赤丸'], [2, 'one', '1', '優先の1'], [4, 'check', '✓', 'チェック'], [8, 'star', '★', '星']];
 const BASE = 5, BRANCH = [4, 1, 3, 6, 2, 0];
-const K = { board: 'fusen.board', cfg: 'fusen.cfg', view: 'fusen.view' };
+const K = { board: 'fusen.board', cfg: 'fusen.cfg', view: 'fusen.view', views: 'fusen.views', sheet: 'fusen.sheet' };
 const $ = id => document.getElementById(id);
 const stage = $('stage'), world = $('world'), svg = $('lines'), notesEl = $('notes');
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
@@ -23,37 +23,50 @@ const store = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 // 項目ごとに更新時刻 t と削除印 d を持ち、端末間は「新しい方」を採用する
 let board = clean(load(K.board, {}));
 let cfg = load(K.cfg, null);
-let view = load(K.view, { x: 40, y: 80, s: 1 });
+// 表示中のシートと、シートごとの表示位置（端末ごとに覚える。K.view は 1.05 までの位置）
+let cur = load(K.sheet, 'main'), views = load(K.views, { main: load(K.view, null) });
+let view = views[cur] || { x: 40, y: 80, s: 1 };
 let sel = new Set(), selLink = null, editing = null, selectMode = false;
 const els = new Map(), undo = [];
 
 function clean(b) {
-  const out = { v: 1, notes: {}, links: {} };
+  const out = { v: 1, notes: {}, links: {}, sheets: {} };
   const old = Date.now() - 90 * 864e5;
   const num = v => Number.isFinite(v) ? v : 0;
   for (const id of Object.keys(b.notes || {}).sort()) {
     const n = b.notes[id];
     if (n.d) { if (n.t > old) out.notes[id] = { t: num(n.t), d: 1 }; continue; }
     out.notes[id] = { t: num(n.t), x: num(n.x), y: num(n.y), c: COLORS[n.c] ? n.c : 0,
-      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 7, f: n.f ? 1 : 0 };
+      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 15, f: n.f ? 1 : 0, s: String(n.s || 'main') };
   }
   for (const id of Object.keys(b.links || {}).sort()) {
     const l = b.links[id];
     if (l.d) { if (l.t > old) out.links[id] = { t: num(l.t), d: 1 }; continue; }
     out.links[id] = { t: num(l.t), a: String(l.a), b: String(l.b) };
   }
+  // シートの削除印は消さない（消すと、久しぶりに開いた端末から最初のシートが復活するため）
+  for (const id of Object.keys(b.sheets || {}).sort()) {
+    const s = b.sheets[id];
+    out.sheets[id] = s.d ? { t: num(s.t), d: 1 } : { t: num(s.t), name: String(s.name || 'シート'), o: num(s.o) };
+  }
+  if (!Object.values(out.sheets).some(s => !s.d)) out.sheets.main = { t: out.sheets.main ? out.sheets.main.t + 1 : 0, name: 'シート1', o: 0 };
   return out;
 }
 function merge(a, b) {
-  const r = { notes: { ...a.notes }, links: { ...a.links } };
-  for (const k of ['notes', 'links']) for (const id in b[k])
+  const r = { notes: { ...a.notes }, links: { ...a.links }, sheets: { ...a.sheets } };
+  for (const k of ['notes', 'links', 'sheets']) for (const id in b[k])
     if (!r[k][id] || b[k][id].t > r[k][id].t) r[k][id] = b[k][id];
   return clean(r);
 }
 const newId = () => crypto.randomUUID().slice(0, 13);
 const live = id => { const n = board.notes[id]; return n && !n.d ? n : null; };
-const liveIds = () => Object.keys(board.notes).filter(live);
-const liveLinks = () => Object.entries(board.links).filter(([, l]) => !l.d && live(l.a) && live(l.b));
+const liveSheet = id => { const s = board.sheets[id]; return s && !s.d ? s : null; };
+const sheetIds = () => Object.keys(board.sheets).filter(liveSheet).sort((a, b) => board.sheets[a].o - board.sheets[b].o || (a < b ? -1 : 1));
+// 消えたシートに残った付箋は、先頭のシートに出す
+const sheetOf = n => liveSheet(n.s) ? n.s : sheetIds()[0];
+const here = id => { const n = live(id); return !!n && sheetOf(n) === cur; };
+const liveIds = () => Object.keys(board.notes).filter(here);
+const liveLinks = () => Object.entries(board.links).filter(([, l]) => !l.d && here(l.a) && here(l.b));
 // 中心=0、枝=1、その先=2以上。線のない付箋は 2 扱い
 let depth = new Map();
 function calcDepth() {
@@ -107,12 +120,17 @@ function pushUndo() { undo.push(JSON.stringify(board)); if (undo.length > 60) un
 function doUndo() {
   finishEdit();
   if (!undo.length) return;
-  const old = JSON.parse(undo.pop()), t = Date.now();
+  const old = JSON.parse(undo.pop()), t = Date.now(), touched = new Set();
   const same = (a, b) => JSON.stringify({ ...a, t: 0 }) === JSON.stringify({ ...b, t: 0 });
-  for (const k of ['notes', 'links']) for (const id in board[k]) {
-    if (!old[k][id]) board[k][id] = { t, d: 1 };
-    else if (!same(old[k][id], board[k][id])) board[k][id] = { ...old[k][id], t };
+  for (const k of ['notes', 'links', 'sheets']) for (const id in board[k]) {
+    const o = old[k][id], n = board[k][id];
+    if (o ? same(o, n) : n.d) continue;
+    if (k === 'notes') touched.add(o && !o.d ? o.s : n.s);
+    board[k][id] = o ? { ...o, t } : { t, d: 1 };
   }
+  // 別のシートの操作を戻したときは、そのシートを見せる
+  const to = [...touched].find(liveSheet);
+  if (to && !touched.has(cur)) setSheet(to);
   changed();
 }
 
@@ -148,10 +166,11 @@ function chip(href, label) {
 
 // ---- 表示 ----
 function render() {
+  if (!liveSheet(cur)) useSheet(sheetIds()[0]);
   calcDepth(); calcHidden();
   for (const i of hidden) sel.delete(i);
   if (selLink) { const l = board.links[selLink]; if (!l || l.d || hidden.has(l.a) || hidden.has(l.b)) selLink = null; }
-  for (const [id, el] of els) if (!live(id)) { if (editing === id) editing = null; el.remove(); els.delete(id); sel.delete(id); }
+  for (const [id, el] of els) if (!here(id)) { if (editing === id) editing = null; el.remove(); els.delete(id); sel.delete(id); }
   for (const id of liveIds()) {
     const n = board.notes[id];
     let el = els.get(id);
@@ -193,7 +212,7 @@ function render() {
       el.children[1].hidden = !list.length;
     }
   }
-  drawLines();
+  drawLines(); drawSheets();
   $('empty').hidden = els.size > 0;
   $('tools').hidden = !sel.size && !selLink;
   $('count').textContent = selLink ? '線を選択中' : sel.size + '枚';
@@ -238,7 +257,7 @@ function drawLines(temp) {
   if (temp) out.push(path(temp, 'v sel'));
   svg.replaceChildren(...out);
 }
-function applyView() { world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.s})`; store(K.view, view); }
+function applyView() { world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.s})`; views[cur] = view; store(K.views, views); }
 const toWorld = (x, y) => ({ x: (x - view.x) / view.s, y: (y - view.y) / view.s });
 function zoomAt(x, y, s) {
   s = Math.min(3, Math.max(0.15, s));
@@ -250,7 +269,7 @@ function fit() {
   if (!b.length) { view = { x: 40, y: 80, s: 1 }; return applyView(); }
   const x1 = Math.min(...b.map(r => r.x)), y1 = Math.min(...b.map(r => r.y));
   const x2 = Math.max(...b.map(r => r.x + r.w)), y2 = Math.max(...b.map(r => r.y + r.h));
-  const W = innerWidth - 40, H = innerHeight - 170;
+  const W = innerWidth - 40, H = innerHeight - 216;
   const s = Math.max(0.15, Math.min(1.2, W / (x2 - x1), H / (y2 - y1)));
   view = { s, x: 20 + (W - (x2 - x1) * s) / 2 - x1 * s, y: 100 + (H - (y2 - y1) * s) / 2 - y1 * s }; applyView();
 }
@@ -268,7 +287,7 @@ function select(ids) { sel = new Set(ids); selLink = null; render(); }
 function addNote(x, y, parent) {
   finishEdit(); pushUndo();
   const id = newId(), t = Date.now(), alone = parent && !liveLinks().some(([, l]) => l.a === parent || l.b === parent);
-  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '', m: 0, f: 0 };
+  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '', m: 0, f: 0, s: cur };
   if (parent) board.links[linkId(parent, id)] = { t, a: parent, b: id };
   sel = new Set([id]); selLink = null; render();
   if (parent) { if (alone) settle(parent); placeChild(parent, id); els.get(id)._auto = true; }
@@ -350,6 +369,53 @@ function toggleLink() {
   const off = allLinked();
   for (const b of r) off ? board.links[linkId(a, b)] = { t: Date.now(), d: 1 } : connect(a, b);
   changed();
+}
+
+// ---- シート ----
+function useSheet(id) {
+  cur = id; store(K.sheet, cur); sel.clear(); selLink = null;
+  view = views[cur] || { x: 40, y: 80, s: 1 }; applyView();
+}
+function setSheet(id) {
+  if (id === cur || !liveSheet(id)) return;
+  finishEdit(); const first = !views[id];
+  useSheet(id); render(); if (first) fit();
+}
+function addSheet() {
+  finishEdit(); pushUndo();
+  const ids = sheetIds(), names = ids.map(i => board.sheets[i].name), id = newId();
+  let n = ids.length + 1; while (names.includes('シート' + n)) n++;
+  board.sheets[id] = { t: Date.now(), name: 'シート' + n, o: Math.max(...ids.map(i => board.sheets[i].o)) + 1 };
+  useSheet(id); changed();
+}
+function delSheet(id) {
+  const ids = sheetIds(), notes = Object.keys(board.notes).filter(i => live(i) && sheetOf(board.notes[i]) === id);
+  if (ids.length < 2 || !ids.includes(id)) return;
+  if (notes.length && !confirm(`「${board.sheets[id].name}」と、中の付箋${notes.length}枚を削除しますか？（「元に戻す」で戻せます）`)) return;
+  finishEdit(); pushUndo(); removeNotes(notes);
+  board.sheets[id] = { t: Date.now(), d: 1 };
+  if (id === cur) { const k = ids.indexOf(id); useSheet(ids[k + 1] || ids[k - 1]); }
+  changed();
+}
+let sheetKey = '', nameFor = null;
+function drawSheets() {
+  const ids = sheetIds(), key = JSON.stringify([cur, ids.map(i => [i, board.sheets[i].name])]);
+  if (key === sheetKey) return;
+  sheetKey = key;
+  $('sheets').replaceChildren(...ids.map(id => {
+    const b = document.createElement('button'), on = id === cur;
+    b.textContent = board.sheets[id].name + (on ? ' ▾' : ''); b.setAttribute('aria-pressed', on);
+    const open = () => { const r = b.getBoundingClientRect(); sheetMenu(id, r.left, r.top); };
+    b.onclick = () => { b.blur(); on ? open() : setSheet(id); };
+    b.oncontextmenu = e => { e.preventDefault(); open(); };
+    return b;
+  }));
+  const now = $('sheets').querySelector('[aria-pressed=true]'); if (now) now.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function sheetMenu(id, x, y) {
+  const list = [item('名前を変える', () => { finishEdit(); nameFor = id; $('iName').value = board.sheets[id].name; $('dName').showModal(); $('iName').select(); })];
+  if (sheetIds().length > 1) list.push(item('シートを削除', () => delSheet(id), 'danger'));
+  showMenu(x, y, list, true);
 }
 
 // ---- マウス・タッチ ----
@@ -462,12 +528,17 @@ addEventListener('keydown', e => {
   if (e.isComposing || e.keyCode === 229 || document.querySelector('dialog[open]')) return;
   const ctrl = e.ctrlKey || e.metaKey, one = sel.size === 1 ? [...sel][0] : null;
   if (e.key === 'Tab' && !e.shiftKey && !ctrl && (editing || one)) { e.preventDefault(); return addChild(editing || one); }
-  if (editing) { if (e.key === 'Escape') { const id = editing; finishEdit(); select(live(id) ? [id] : []); } return; }
+  if (editing) {
+    // Enterで確定、Shift/Ctrl+Enterで改行。スマホはShiftが使えないのでEnterは改行のまま
+    if (e.key === 'Enter' && (e.shiftKey || ctrl)) { e.preventDefault(); document.execCommand('insertLineBreak'); }
+    else if (e.key === 'Escape' || (e.key === 'Enter' && !MOBILE)) { e.preventDefault(); if (e.repeat) return; const id = editing; finishEdit(); select(live(id) ? [id] : []); }
+    return;
+  }
   if (e.target.closest('button,a') && (e.key === 'Enter' || e.key === ' ')) return;
   if (e.key === ' ') { space = true; e.preventDefault(); }
   else if (ctrl && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); }
   else if (ctrl && e.key.toLowerCase() === 'a') { e.preventDefault(); select(shownIds()); }
-  else if ((e.key === 'Enter' || e.key === 'F2') && one) { e.preventDefault(); startEdit(one); }
+  else if ((e.key === 'Enter' || e.key === 'F2') && one && !e.repeat) { e.preventDefault(); startEdit(one); }
   else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); del(); }
   else if (e.key === 'Escape') select([]);
 });
@@ -476,6 +547,7 @@ addEventListener('blur', () => { space = false; });
 
 // ---- ボタン ----
 $('bAdd').onclick = addAtCenter;
+$('bSheet').onclick = () => { $('bSheet').blur(); addSheet(); };
 $('bMode').onclick = () => { selectMode = !selectMode; $('bMode').setAttribute('aria-pressed', selectMode); };
 $('bUndo').onclick = doUndo;
 $('bFit').onclick = fit;
@@ -504,26 +576,39 @@ let urlFor = null;
 $('bUrl').onclick = () => {
   finishEdit(true);
   urlFor = [...sel][0]; const n = live(urlFor); if (!n) return;
-  $('iUrl').value = n.url; $('iSes').value = n.ses; $('eUrl').textContent = ''; $('dUrl').showModal();
+  $('iUrl').value = n.ses || n.url;
+  $('eUrl').textContent = n.ses && n.url ? `この付箋にはリンクが2つついています（もう1つは ${n.url}）。決定すると、上の欄のものだけが残ります` : ''; $('dUrl').showModal();
 };
 $('okUrl').onclick = () => {
-  const u = safeUrl($('iUrl').value), s = sessionUrl($('iSes').value), n = live(urlFor);
-  if (u === null) return $('eUrl').textContent = 'URLの形が正しくありません（http / https だけ使えます）';
-  if (s === null) return $('eUrl').textContent = 'セッションIDの形が正しくありません';
-  if (n) { pushUndo(); Object.assign(n, { url: u, ses: $('iSes').value.trim(), t: Date.now() }); changed(); }
+  const v = $('iUrl').value.trim(), n = live(urlFor), ses = sessionUrl(v), url = ses === null ? safeUrl(v) : '';
+  if (ses === null && /^(session|local|cshk)[_-][^.]*$/.test(v)) return $('eUrl').textContent = 'セッションIDの形が正しくありません';
+  if (url === null) return $('eUrl').textContent = 'リンクの形が正しくありません（http / https のURLか、ClaudeのセッションID）';
+  if (n) { pushUndo(); Object.assign(n, { url, ses: ses ? v : '', t: Date.now() }); changed(); }
   $('dUrl').close();
 };
+$('okName').onclick = () => {
+  const s = liveSheet(nameFor), name = $('iName').value.trim();
+  if (s && name && name !== s.name) { pushUndo(); Object.assign(s, { name, t: Date.now() }); changed(); }
+  $('dName').close();
+};
+$('iName').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $('okName').click(); } };
 
 // ---- 右クリックメニュー（中身は下のボタンと同じ働き） ----
 const menu = $('menu');
 const closeMenu = () => { menu.hidden = true; };
+function item(label, fn, cls) {
+  const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls;
+  b.onclick = () => { closeMenu(); fn(); }; return b;
+}
+function showMenu(x, y, list, above) {
+  menu.replaceChildren(...list); menu.hidden = false;
+  if (above) y -= menu.offsetHeight + 6;
+  menu.style.left = Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6)) + 'px';
+  menu.style.top = Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6)) + 'px';
+}
 function openMenu(x, y, on) {
   if (on.id && live(on.id)) { if (!sel.has(on.id)) select([on.id]); }
   else { select([]); if (on.line) { selLink = on.line; render(); } }
-  const item = (label, fn, cls) => {
-    const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls;
-    b.onclick = () => { closeMenu(); fn(); }; return b;
-  };
   const list = [];
   if (sel.size) {
     for (const [b, label] of [['bEdit', '編集'], ['bUrl', 'リンクをつける'], ['bChild', 'つながる付箋を追加'], ['bFold', $('bFold').textContent], ['bLink', $('bLink').textContent]])
@@ -539,9 +624,7 @@ function openMenu(x, y, on) {
     const p = toWorld(x, y);
     list.push(item('ここに付箋を追加', () => addNote(p.x - 20, p.y - 20)), item('元に戻す', doUndo), item('全体表示', fit));
   }
-  menu.replaceChildren(...list); menu.hidden = false;
-  menu.style.left = Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6)) + 'px';
-  menu.style.top = Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6)) + 'px';
+  showMenu(x, y, list);
 }
 menu.addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('pointerdown', e => { if (!menu.contains(e.target)) closeMenu(); }, true);
@@ -582,7 +665,12 @@ async function syncOnce(c) {
   const mine = JSON.stringify(clean(board));
   board = remote ? merge(board, remote) : clean(board);
   const text = JSON.stringify(board);
-  if (text !== mine) { store(K.board, board); if (!g) render(); }
+  if (text !== mine) {
+    // 他の端末から届いた分は「元に戻す」の控えにも入れる（入れないと、元に戻したときに消えてしまう）
+    const was = JSON.parse(mine), got = [];
+    for (const k of ['notes', 'links', 'sheets']) for (const id in board[k]) if (JSON.stringify(board[k][id]) !== JSON.stringify(was[k][id])) got.push([k, id]);
+    undo.forEach((u, i) => { const o = JSON.parse(u); for (const [k, id] of got) o[k][id] = board[k][id]; undo[i] = JSON.stringify(o); });
+    store(K.board, board); if (!g) render(); }
   if (remote && text === JSON.stringify(remote)) return true;
   const p = await api('/contents/' + FILE, { method: 'PUT', body: JSON.stringify({ message: 'update', content: enc(text), sha }) }, c);
   if (p.ok) return true;
