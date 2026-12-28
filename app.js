@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.14';
+const VERSION = '1.15';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -11,9 +11,11 @@ const COLORS = [
   { main: '#070728', on: '#ffffff', tint: '#ececf1', ink: '#1c1c33' },
   { main: '#e3a25a', on: '#24170a', tint: '#faebde', ink: '#54351a' }
 ];
-// 印は足し算で持つ（1=赤丸 2=① 4=チェック 8=星 16=繰り返し）
-const LOOP = 16;
-const MARKS = [[1, 'red', '', '赤丸'], [2, 'one', '1', '優先の1'], [4, 'check', '✓', 'チェック'], [8, 'star', '★', '星'], [LOOP, 'loop', '🔁', '繰り返し']];
+// 印は足し算で持つ（1=赤丸 2=① 4=チェック 8=星 16=繰り返し 32=仕掛中）
+const LOOP = 16, WIP = 32;
+const MARKS = [[1, 'red', '', '赤丸'], [2, 'one', '1', '優先の1'], [4, 'check', '✓', 'チェック'], [8, 'star', '★', '星'], [LOOP, 'loop', '🔁', '繰り返し'], [WIP, 'wip', '🚧', '仕掛中']];
+// 表示は全体で1つの配色（中心・枝・その先）。付箋ごとの色番号 c は保存だけ続け、表示には使わない
+const LOOK = [COLORS[5], COLORS[4], COLORS[4]], LINE = COLORS[4].main;
 const BASE = 5, BRANCH = [4, 1, 3, 6, 2, 0];
 const K = { board: 'fusen.board', cfg: 'fusen.cfg', view: 'fusen.view', views: 'fusen.views', sheet: 'fusen.sheet' };
 const $ = id => document.getElementById(id);
@@ -38,7 +40,7 @@ function clean(b) {
     const n = b.notes[id];
     if (n.d) { if (n.t > old) out.notes[id] = { t: num(n.t), d: 1 }; continue; }
     out.notes[id] = { t: num(n.t), x: num(n.x), y: num(n.y), c: COLORS[n.c] ? n.c : 0,
-      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 31, f: n.f ? 1 : 0, s: String(n.s || 'main'), list: 0 };
+      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 63, f: n.f ? 1 : 0, s: String(n.s || 'main'), list: 0 };
     if (Array.isArray(n.list)) setList(out.notes[id], n.list.map(i => [i && i[0] ? 1 : 0, String(i && i[1] || '')]));
   }
   for (const id of Object.keys(b.links || {}).sort()) {
@@ -189,12 +191,12 @@ function render() {
       el.append(tx, ch, h, mk, fo); notesEl.append(el); els.set(id, el);
     }
     el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; 
-    const lv = depthOf(id), k = COLORS[n.c];
+    const lv = depthOf(id), k = LOOK[Math.min(lv, 2)];
     el.classList.toggle('root', lv === 0); el.classList.toggle('branch', lv === 1);
-    el.style.setProperty('--main', k.main);
+    el.style.setProperty('--main', LINE);
     el.style.setProperty('--bg', lv < 2 ? k.main : k.tint);
     el.style.setProperty('--fg', lv < 2 ? k.on : k.ink);
-    el.classList.toggle('loop', !!(n.m & LOOP));
+    el.classList.toggle('loop', !!(n.m & LOOP)); el.classList.toggle('wip', !!(n.m & WIP));
     el.classList.toggle('sel', sel.has(id));
     el.classList.toggle('away', hidden.has(id));
     el.classList.toggle('near', !!g && g.k === 'move' && g.snap === id);
@@ -204,7 +206,7 @@ function render() {
     if (editing !== id) showText(el, n);
     if (el.dataset.m !== String(n.m)) {
       el.dataset.m = n.m;
-      const on = MARKS.filter(m => m[0] !== LOOP && n.m & m[0]); // 繰り返しは右上の札と色で見せる
+      const on = MARKS.filter(m => m[0] < LOOP && n.m & m[0]); // 繰り返しと仕掛中は右上の札と色で見せる
       el.children[3].replaceChildren(...on.map(markEl));
       el.style.setProperty('--mk', on.length ? (1.75 + 0.85 * (on.length - 1)) + 'em' : '0px');
     }
@@ -228,7 +230,7 @@ function render() {
   $('bFold').textContent = allFolded() ? 'ひらく' : '折りたたむ';
   $('bLink').hidden = sel.size < 2;
   $('bLink').textContent = allLinked() ? '線を外す' : '線でつなぐ';
-  $('colors').hidden = $('marks').hidden = !sel.size;
+  $('marks').hidden = !sel.size;
   MARKS.forEach((m, i) => $('marks').children[i].setAttribute('aria-pressed', allMarked(m[0])));
 }
 const allMarked = v => sel.size > 0 && [...sel].every(i => live(i) && board.notes[i].m & v);
@@ -314,7 +316,7 @@ function drawLines(temp) {
     if (hidden.has(l.a) || hidden.has(l.b)) continue;
     const root = depthOf(l.a) === 0, d = curve(box(l.a), box(l.b), root);
     const v = path(d, 'v' + (root ? ' big' : '') + (selLink === id ? ' sel' : ''));
-    v.style.stroke = COLORS[board.notes[l.b].c].main;
+    v.style.stroke = LINE;
     out.push(path(d, 'h', id), v);
   }
   if (temp) out.push(path(temp, 'v sel'));
@@ -711,11 +713,6 @@ $('bTask').onclick = toggleTask;
 $('bFold').onclick = () => setFold([...sel], allFolded() ? 0 : 1);
 $('bLink').onclick = toggleLink;
 $('bDel').onclick = del;
-COLORS.forEach((c, i) => {
-  const b = document.createElement('button'); b.style.background = c.main; b.setAttribute('aria-label', '色' + (i + 1));
-  b.onclick = () => { finishEdit(); pushUndo(); paint([...sel].filter(live), i); changed(); };
-  $('colors').append(b);
-});
 MARKS.forEach(m => {
   const b = document.createElement('button'); b.append(markEl(m)); b.title = m[3]; b.setAttribute('aria-label', m[3]);
   b.onclick = () => {
@@ -768,11 +765,9 @@ function openMenu(x, y, on) {
   if (sel.size) {
     for (const [b, label] of [['bEdit', '編集'], ['bTask', $('bTask').textContent], ['bUrl', 'リンクをつける'], ['bChild', 'つながる付箋を追加'], ['bFold', $('bFold').textContent], ['bLink', $('bLink').textContent]])
       if (!$(b).hidden) list.push(item(label, () => $(b).click()));
-    for (const from of ['marks', 'colors']) {
-      const row = document.createElement('div'); row.className = 'mrow';
-      for (const o of $(from).children) { const c = o.cloneNode(true); c.onclick = () => { closeMenu(); o.click(); }; row.append(c); }
-      list.push(row);
-    }
+    const row = document.createElement('div'); row.className = 'mrow';
+    for (const o of $('marks').children) { const c = o.cloneNode(true); c.onclick = () => { closeMenu(); o.click(); }; row.append(c); }
+    list.push(row);
     list.push(item('削除', del, 'danger'));
   } else if (selLink) list.push(item('線を削除', del, 'danger'));
   else {
