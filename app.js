@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.12';
+const VERSION = '1.13';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -11,8 +11,9 @@ const COLORS = [
   { main: '#070728', on: '#ffffff', tint: '#ececf1', ink: '#1c1c33' },
   { main: '#e3a25a', on: '#24170a', tint: '#faebde', ink: '#54351a' }
 ];
-// 印は足し算で持つ（1=赤丸 2=① 4=チェック 8=星）
-const MARKS = [[1, 'red', '', '赤丸'], [2, 'one', '1', '優先の1'], [4, 'check', '✓', 'チェック'], [8, 'star', '★', '星']];
+// 印は足し算で持つ（1=赤丸 2=① 4=チェック 8=星 16=繰り返し）
+const LOOP = 16;
+const MARKS = [[1, 'red', '', '赤丸'], [2, 'one', '1', '優先の1'], [4, 'check', '✓', 'チェック'], [8, 'star', '★', '星'], [LOOP, 'loop', '🔁', '繰り返し']];
 const BASE = 5, BRANCH = [4, 1, 3, 6, 2, 0];
 const K = { board: 'fusen.board', cfg: 'fusen.cfg', view: 'fusen.view', views: 'fusen.views', sheet: 'fusen.sheet' };
 const $ = id => document.getElementById(id);
@@ -37,7 +38,7 @@ function clean(b) {
     const n = b.notes[id];
     if (n.d) { if (n.t > old) out.notes[id] = { t: num(n.t), d: 1 }; continue; }
     out.notes[id] = { t: num(n.t), x: num(n.x), y: num(n.y), c: COLORS[n.c] ? n.c : 0,
-      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 15, f: n.f ? 1 : 0, s: String(n.s || 'main'), list: 0 };
+      text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 31, f: n.f ? 1 : 0, s: String(n.s || 'main'), list: 0 };
     if (Array.isArray(n.list)) setList(out.notes[id], n.list.map(i => [i && i[0] ? 1 : 0, String(i && i[1] || '')]));
   }
   for (const id of Object.keys(b.links || {}).sort()) {
@@ -94,7 +95,7 @@ function calcHidden() {
 const shownIds = () => liveIds().filter(i => !hidden.has(i));
 const allFolded = () => { const p = [...sel].filter(i => parents.has(i)); return p.length > 0 && p.every(i => board.notes[i].f); };
 function setFold(ids, f) {
-  finishEdit(true); pushUndo();
+  finishEdit(); pushUndo();
   const t = Date.now();
   for (const i of ids) if (live(i) && parents.has(i)) Object.assign(board.notes[i], { f, t });
   changed();
@@ -193,6 +194,7 @@ function render() {
     el.style.setProperty('--main', k.main);
     el.style.setProperty('--bg', lv < 2 ? k.main : k.tint);
     el.style.setProperty('--fg', lv < 2 ? k.on : k.ink);
+    el.classList.toggle('loop', !!(n.m & LOOP));
     el.classList.toggle('sel', sel.has(id));
     el.classList.toggle('away', hidden.has(id));
     const folded = !!n.f && parents.has(id);
@@ -201,7 +203,7 @@ function render() {
     if (editing !== id) showText(el, n);
     if (el.dataset.m !== String(n.m)) {
       el.dataset.m = n.m;
-      const on = MARKS.filter(m => n.m & m[0]);
+      const on = MARKS.filter(m => m[0] !== LOOP && n.m & m[0]); // 繰り返しは右上の札と色で見せる
       el.children[3].replaceChildren(...on.map(markEl));
       el.style.setProperty('--mk', on.length ? (1.75 + 0.85 * (on.length - 1)) + 'em' : '0px');
     }
@@ -275,7 +277,7 @@ function toggleItem(id, i) {
 }
 const allTask = () => sel.size > 0 && [...sel].every(i => live(i) && board.notes[i].list);
 function toggleTask() {
-  const was = editing; finishEdit(true); pushUndo();
+  const was = editing; finishEdit(); pushUndo();
   const off = allTask(), t = Date.now();
   for (const i of [...sel].filter(live)) {
     const n = board.notes[i];
@@ -373,7 +375,7 @@ function settle(id) {
   if (y !== n.y) { n.y = Math.round(y); n.t = Date.now(); }
 }
 function addChild(id) {
-  finishEdit(true);
+  finishEdit();
   if (live(id) && board.notes[id].f) Object.assign(board.notes[id], { f: 0, t: Date.now() });
   if (live(id)) addNote(board.notes[id].x, board.notes[id].y, id);
 }
@@ -388,7 +390,7 @@ function addSibling(id) {
   if (parent) board.links[linkId(parent, k)] = { t, a: parent, b: k };
   select([k]);
   const el = els.get(k); el._auto = true;
-  if (parent) { el._above = id; el._push = new Map(); makeRoom(k, id); } else settle(k);
+  if (parent) { el._above = id; makeRoom(k, id); } else settle(k);
   changed(); reveal(k); startEdit(k);
 }
 // id を above のすぐ下に置くため、同じ親の下の付箋を配下ごと下げる。下げた先でぶつかる枝も一緒に下げる
@@ -419,11 +421,7 @@ function makeRoom(id, above) {
       } else if (hit(b, me, d)) { d = me.y + me.h + 16 - b.y; again = true; }
     }
   }
-  const push = els.get(id)._push;
-  for (const i of move) {
-    const o = board.notes[i], was = push.has(i) ? push.get(i)[0] : o.y;
-    Object.assign(o, { y: Math.round(o.y + d), t }); push.set(i, [was, o.y]);
-  }
+  for (const i of move) { const o = board.notes[i]; Object.assign(o, { y: Math.round(o.y + d), t }); }
 }
 function startEdit(id) {
   if (editing === id) return;
@@ -435,7 +433,7 @@ function startEdit(id) {
   const s = getSelection(); s.removeAllRanges(); s.addRange(r);
 }
 function readText(tx) { return tx.innerText.replace(/\r/g, '').replace(/\n$/, ''); }
-function finishEdit(keepEmpty) {
+function finishEdit() {
   if (!editing) return;
   const id = editing, el = els.get(id), n = live(id); editing = null;
   const tx = el.children[0], work = n && { list: n.list, text: '' };
@@ -445,13 +443,9 @@ function finishEdit(keepEmpty) {
   if (el._before === textKey(work)) undo.pop();
   if (textKey(n) !== textKey(work)) { Object.assign(n, work); n.t = Date.now(); }
   el._shown = null; showText(el, n);
-  if (!n.text.trim() && !n.url && !n.ses && !n.m && !keepEmpty) {
-    // 何も書かずにやめたら、場所を空けるために下げた付箋も戻す
-    if (el._push) for (const [i, [was, now]] of el._push) { const o = live(i); if (o && o.y === now) Object.assign(o, { y: was, t: Date.now() }); }
-    removeNotes([id]);
-  } else if (el._above && live(el._above)) { render(); makeRoom(id, el._above); }
+  if (el._above && live(el._above)) { render(); makeRoom(id, el._above); }
   else if (el._auto) settle(id);
-  el._auto = false; el._above = el._push = null;
+  el._auto = false; el._above = null;
   changed();
 }
 function removeNotes(ids) {
@@ -692,13 +686,13 @@ $('bLink').onclick = toggleLink;
 $('bDel').onclick = del;
 COLORS.forEach((c, i) => {
   const b = document.createElement('button'); b.style.background = c.main; b.setAttribute('aria-label', '色' + (i + 1));
-  b.onclick = () => { finishEdit(true); pushUndo(); paint([...sel].filter(live), i); changed(); };
+  b.onclick = () => { finishEdit(); pushUndo(); paint([...sel].filter(live), i); changed(); };
   $('colors').append(b);
 });
 MARKS.forEach(m => {
   const b = document.createElement('button'); b.append(markEl(m)); b.title = m[3]; b.setAttribute('aria-label', m[3]);
   b.onclick = () => {
-    finishEdit(true); pushUndo();
+    finishEdit(); pushUndo();
     const off = allMarked(m[0]), t = Date.now();
     for (const i of [...sel].filter(live)) { const n = board.notes[i]; n.m = off ? n.m & ~m[0] : n.m | m[0]; n.t = t; }
     changed();
@@ -708,7 +702,7 @@ MARKS.forEach(m => {
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 let urlFor = null;
 $('bUrl').onclick = () => {
-  finishEdit(true);
+  finishEdit();
   urlFor = [...sel][0]; const n = live(urlFor); if (!n) return;
   $('iUrl').value = n.ses || n.url;
   $('eUrl').textContent = n.ses && n.url ? `この付箋にはリンクが2つついています（もう1つは ${n.url}）。決定すると、上の欄のものだけが残ります` : ''; $('dUrl').showModal();
