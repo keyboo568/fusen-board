@@ -19,7 +19,7 @@ html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-fam
 .note.wip{--bg:#0a86ab!important;--fg:#fff!important}
 .note.loop::after,.note.wip::before{position:absolute;right:-9px;top:-16px;width:23px;height:23px;display:grid;place-items:center;border-radius:50%;background:#fff;border:2px solid var(--bg);font-size:12px;line-height:1;font-weight:400;pointer-events:none}
 .note.loop::after{content:"🔁"}
-.note.wip::before{content:"🚧"}
+.note.wip::before{content:"進行中";width:auto;padding:0 8px;border-radius:12px;font-size:11px;font-weight:700;color:var(--bg);white-space:nowrap}
 .note.loop.wip::before{right:17px}
 .text{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.5em;outline:none}
 .item{position:relative;padding-left:1.6em}
@@ -43,7 +43,7 @@ html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;font-fam
 .mark.check{background:#5fb87f}
 .mark.star{background:#f0a21c}
 .mark.loop{background:#b8358a}
-.mark.wip{background:#0a86ab}
+.mark.wip{background:#0a86ab;width:auto;padding:0 .5em;border-radius:.7em}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .chip{font-size:13px;padding:4px 9px;border-radius:12px;background:rgba(255,255,255,.7);color:inherit;font-weight:500;text-decoration:none;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .branch .chip,.root .chip{background:rgba(255,255,255,.22)}

@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.16';
+const VERSION = '1.17';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -11,9 +11,9 @@ const COLORS = [
   { main: '#070728', on: '#ffffff', tint: '#ececf1', ink: '#1c1c33' },
   { main: '#e3a25a', on: '#24170a', tint: '#faebde', ink: '#54351a' }
 ];
-// 印は足し算で持つ（1=赤丸 2=① 4=チェック 8=星 16=繰り返し 32=仕掛中）
+// 印は足し算で持つ（1=赤丸 2=① 4=チェック 8=星 16=繰り返し 32=進行中）
 const LOOP = 16, WIP = 32;
-const MARKS = [[1, 'red', '', '赤丸'], [2, 'one', '1', '優先の1'], [4, 'check', '✓', 'チェック'], [8, 'star', '★', '星'], [LOOP, 'loop', '🔁', '繰り返し'], [WIP, 'wip', '🚧', '仕掛中']];
+const MARKS = [[1, 'red', '', '赤丸'], [2, 'one', '1', '優先の1'], [4, 'check', '✓', 'チェック'], [8, 'star', '★', '星'], [LOOP, 'loop', '🔁', '繰り返し'], [WIP, 'wip', '進行中', '進行中']];
 // テーマ（シートごと・端末ごとに覚える）。top=中心 sub=枝とその先。枝ごとの色分けだけは付箋の色番号 c を使う
 const T = (main, on, tint, ink) => ({ main, on, tint, ink });
 const THEMES = {
@@ -217,7 +217,7 @@ function render() {
     if (editing !== id) showText(el, n);
     if (el.dataset.m !== String(n.m)) {
       el.dataset.m = n.m;
-      const on = MARKS.filter(m => m[0] < LOOP && n.m & m[0]); // 繰り返しと仕掛中は右上の札と色で見せる
+      const on = MARKS.filter(m => m[0] < LOOP && n.m & m[0]); // 繰り返しと進行中は右上の札と色で見せる
       el.children[3].replaceChildren(...on.map(markEl));
       el.style.setProperty('--mk', on.length ? (1.75 + 0.85 * (on.length - 1)) + 'em' : '0px');
     }
@@ -479,7 +479,7 @@ function connect(a, b) {
   const t = Date.now(); board.links[linkId(a, b)] = { t, a, b };
   if (board.notes[a].f) Object.assign(board.notes[a], { f: 0, t });
 }
-// 【お試し】ドラッグした付箋を他の付箋の右側に近づけると、その付箋につなぐ（NEAR=反応する距離）
+// ドラッグした付箋を他の付箋の右側に近づけると、その付箋につなぐ（NEAR=反応する距離）
 const NEAR = { x: 60, y: 12 };
 function nearTo(id) {
   const m = box(id), skip = under(id).add(id); let best = null, min = Infinity;
