@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.13';
+const VERSION = '1.14';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -197,6 +197,7 @@ function render() {
     el.classList.toggle('loop', !!(n.m & LOOP));
     el.classList.toggle('sel', sel.has(id));
     el.classList.toggle('away', hidden.has(id));
+    el.classList.toggle('near', !!g && g.k === 'move' && g.snap === id);
     const folded = !!n.f && parents.has(id);
     el.classList.toggle('folded', folded);
     if (folded) el.children[4].textContent = '＋' + under(id).size;
@@ -465,6 +466,30 @@ function connect(a, b) {
   const t = Date.now(); board.links[linkId(a, b)] = { t, a, b };
   if (board.notes[a].f) Object.assign(board.notes[a], { f: 0, t });
 }
+// 【お試し】ドラッグした付箋を他の付箋の右側に近づけると、その付箋につなぐ（NEAR=反応する距離）
+const NEAR = { x: 60, y: 12 };
+function nearTo(id) {
+  const m = box(id), skip = under(id).add(id); let best = null, min = Infinity;
+  for (const i of shownIds()) {
+    if (skip.has(i)) continue;
+    const b = box(i), gx = Math.max(0, m.x - b.x - b.w), gy = Math.max(0, m.y - b.y - b.h, b.y - m.y - m.h);
+    if (m.x < b.x + b.w / 2 || gx > NEAR.x || gy > NEAR.y) continue;
+    const far = gx + gy + Math.abs(m.y + m.h / 2 - b.y - b.h / 2) / 100;
+    if (far < min) { min = far; best = i; }
+  }
+  return best === parentOf(id) ? null : best;
+}
+function joinTo(p, id) {
+  const t = Date.now(), old = parentOf(id);
+  if (old) board.links[linkId(old, id)] = { t, d: 1 };
+  const c = childColor(p); connect(p, id); paint([id], c); render();
+  // 重なっていれば、つないだ付箋の右の空いている所へ配下ごとずらす
+  const all = [id, ...under(id)], a = box(p), m = box(id), x0 = m.x, y0 = m.y;
+  if (m.x < a.x + a.w + 20) m.x = a.x + a.w + 70;
+  for (const b of liveIds().filter(i => !all.includes(i)).map(box).sort((q, r) => q.y - r.y))
+    if (m.x < b.x + b.w + 10 && m.x + m.w + 10 > b.x && m.y < b.y + b.h + 10 && m.y + m.h + 10 > b.y) m.y = b.y + b.h + 16;
+  if (m.x !== x0 || m.y !== y0) for (const i of all) { const n = board.notes[i]; Object.assign(n, { x: Math.round(n.x + m.x - x0), y: Math.round(n.y + m.y - y0), t }); }
+}
 function allLinked() {
   const [a, ...r] = sel;
   return r.length > 0 && r.every(b => { const l = board.links[linkId(a, b)]; return l && !l.d; });
@@ -543,7 +568,7 @@ stage.addEventListener('pointerdown', e => {
   e.preventDefault(); finishEdit();
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { stage.setPointerCapture(e.pointerId); } catch {}
-  if (pts.size === 2) { if (g && g.k === 'mark') $('marquee').hidden = true; if (g && g.k === 'move' && g.moved) changed(); g = { k: 'pinch', m: mid(), s: view.s }; return; }
+  if (pts.size === 2) { if (g && g.k === 'mark') $('marquee').hidden = true; if (g && g.k === 'move' && g.moved) { g.snap = null; changed(); } g = { k: 'pinch', m: mid(), s: view.s }; return; }
   if (pts.size > 2) return;
   const touch = e.pointerType === 'touch', add = e.shiftKey || e.ctrlKey || e.metaKey || selectMode;
   g = { x: e.clientX, y: e.clientY, moved: false, add, id };
@@ -578,7 +603,9 @@ stage.addEventListener('pointermove', e => {
   if (g.k === 'move') {
     const t = Date.now();
     for (const [i, x, y] of g.from) { const n = live(i); if (n) { n.x = Math.round(x + dx / view.s); n.y = Math.round(y + dy / view.s); n.t = t; } }
+    g.snap = sel.size === 1 && !e.altKey && live(g.id) ? nearTo(g.id) : null;
     render();
+    if (g.snap) drawLines(curve(box(g.snap), box(g.id), depthOf(g.snap) === 0));
   }
   if (g.k === 'link') {
     const a = box(g.id), p = toWorld(e.clientX, e.clientY);
@@ -596,7 +623,7 @@ function up(e) {
   const q = g;
   if (q.k === 'pinch') { if (!pts.size) g = null; return; }
   g = null; $('marquee').hidden = true;
-  if (q.k === 'move' && q.moved) return changed();
+  if (q.k === 'move' && q.moved) { if (q.snap && e.type === 'pointerup' && live(q.snap) && live(q.id)) joinTo(q.snap, q.id); return changed(); }
   if (e.type === 'pointercancel') return render();
   if (q.k === 'link') {
     const o = document.elementFromPoint(e.clientX, e.clientY), t = o && o.closest('.note');
