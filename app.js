@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.11';
+const VERSION = '1.12';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -377,6 +377,54 @@ function addChild(id) {
   if (live(id) && board.notes[id].f) Object.assign(board.notes[id], { f: 0, t: Date.now() });
   if (live(id)) addNote(board.notes[id].x, board.notes[id].y, id);
 }
+const parentOf = id => { const l = liveLinks().find(([, l]) => l.b === id); return l ? l[1].a : null; };
+// 選んだ付箋と同じ親につながる付箋を、すぐ下に足す（親がなければ線なし）
+function addSibling(id) {
+  finishEdit();
+  const n = live(id); if (!n) return;
+  pushUndo();
+  const parent = parentOf(id), b = box(id), k = newId(), t = Date.now();
+  board.notes[k] = { t, x: n.x, y: Math.round(b.y + b.h + 16), c: n.c, text: '', url: '', ses: '', m: 0, f: 0, s: cur, list: 0 };
+  if (parent) board.links[linkId(parent, k)] = { t, a: parent, b: k };
+  select([k]);
+  const el = els.get(k); el._auto = true;
+  if (parent) { el._above = id; el._push = new Map(); makeRoom(k, id); } else settle(k);
+  changed(); reveal(k); startEdit(k);
+}
+// id を above のすぐ下に置くため、同じ親の下の付箋を配下ごと下げる。下げた先でぶつかる枝も一緒に下げる
+function makeRoom(id, above) {
+  const n = board.notes[id], me = box(id), t = Date.now();
+  const all = new Map(liveIds().filter(i => i !== id).map(i => [i, box(i)]));
+  const hit = (a, b, d = 0) => a.x < b.x + b.w + 10 && a.x + a.w + 10 > b.x && a.y + d < b.y + b.h + 14 && a.y + d + a.h + 14 > b.y;
+  const own = under(above), stay = new Set([above, ...own]);
+  for (let p = parentOf(id); p && !stay.has(p); p = parentOf(p)) stay.add(p);
+  for (const b of [...own].filter(i => all.has(i)).map(i => all.get(i)).sort((a, b) => a.y - b.y)) if (hit(me, b)) me.y = b.y + b.h + 16;
+  if (me.y !== n.y) Object.assign(n, { y: Math.round(me.y), t });
+  const free = [...all.keys()].filter(i => !stay.has(i));
+  if (!free.some(i => hit(me, all.get(i)))) return;
+  const move = new Set();
+  const take = i => {
+    for (let p = parentOf(i), seen = new Set([i]); p && !stay.has(p) && !seen.has(p); p = parentOf(p)) { seen.add(p); i = p; }
+    for (const k of [i, ...under(i)]) if (k !== id && !stay.has(k)) move.add(k);
+  };
+  const parent = parentOf(id), a = all.get(above);
+  for (const [, l] of liveLinks()) if (l.a === parent && l.b !== id && !stay.has(l.b)) { const b = all.get(l.b); if (b.y > a.y && b.x < a.x + a.w && b.x + b.w > a.x) take(l.b); }
+  let d = 0;
+  for (let again = true; again;) {
+    again = false;
+    for (const i of free) {
+      const b = all.get(i);
+      if (!move.has(i)) {
+        if (hit(me, b) || [...move].some(m => { const o = all.get(m); return hit(o, b, d) && (b.y > o.y || !hit(o, b)); })) { take(i); again = true; }
+      } else if (hit(b, me, d)) { d = me.y + me.h + 16 - b.y; again = true; }
+    }
+  }
+  const push = els.get(id)._push;
+  for (const i of move) {
+    const o = board.notes[i], was = push.has(i) ? push.get(i)[0] : o.y;
+    Object.assign(o, { y: Math.round(o.y + d), t }); push.set(i, [was, o.y]);
+  }
+}
 function startEdit(id) {
   if (editing === id) return;
   finishEdit();
@@ -397,9 +445,13 @@ function finishEdit(keepEmpty) {
   if (el._before === textKey(work)) undo.pop();
   if (textKey(n) !== textKey(work)) { Object.assign(n, work); n.t = Date.now(); }
   el._shown = null; showText(el, n);
-  if (!n.text.trim() && !n.url && !n.ses && !n.m && !keepEmpty) removeNotes([id]);
+  if (!n.text.trim() && !n.url && !n.ses && !n.m && !keepEmpty) {
+    // 何も書かずにやめたら、場所を空けるために下げた付箋も戻す
+    if (el._push) for (const [i, [was, now]] of el._push) { const o = live(i); if (o && o.y === now) Object.assign(o, { y: was, t: Date.now() }); }
+    removeNotes([id]);
+  } else if (el._above && live(el._above)) { render(); makeRoom(id, el._above); }
   else if (el._auto) settle(id);
-  el._auto = false;
+  el._auto = false; el._above = el._push = null;
   changed();
 }
 function removeNotes(ids) {
@@ -618,6 +670,7 @@ addEventListener('keydown', e => {
   if (e.key === ' ') { space = true; e.preventDefault(); }
   else if (ctrl && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); }
   else if (ctrl && e.key.toLowerCase() === 'a') { e.preventDefault(); select(shownIds()); }
+  else if (e.key === 'Enter' && one && !e.shiftKey && !ctrl) { e.preventDefault(); if (!e.repeat) addSibling(one); }
   else if ((e.key === 'Enter' || e.key === 'F2') && one && !e.repeat) { e.preventDefault(); startEdit(one); }
   else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); del(); }
   else if (e.key === 'Escape') select([]);
