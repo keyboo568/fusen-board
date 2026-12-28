@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.15';
+const VERSION = '1.16';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -14,10 +14,18 @@ const COLORS = [
 // 印は足し算で持つ（1=赤丸 2=① 4=チェック 8=星 16=繰り返し 32=仕掛中）
 const LOOP = 16, WIP = 32;
 const MARKS = [[1, 'red', '', '赤丸'], [2, 'one', '1', '優先の1'], [4, 'check', '✓', 'チェック'], [8, 'star', '★', '星'], [LOOP, 'loop', '🔁', '繰り返し'], [WIP, 'wip', '🚧', '仕掛中']];
-// 表示は全体で1つの配色（中心・枝・その先）。付箋ごとの色番号 c は保存だけ続け、表示には使わない
-const LOOK = [COLORS[5], COLORS[4], COLORS[4]], LINE = COLORS[4].main;
+// テーマ（シートごと・端末ごとに覚える）。top=中心 sub=枝とその先。枝ごとの色分けだけは付箋の色番号 c を使う
+const T = (main, on, tint, ink) => ({ main, on, tint, ink });
+const THEMES = {
+  indigo: { name: '藍', top: COLORS[5], sub: COLORS[4] },
+  forest: { name: '森', top: T('#12352a', '#ffffff'), sub: T('#2f8558', '#ffffff', '#dcefe4', '#1a4630') },
+  sunset: { name: '夕焼け', top: T('#4a2412', '#ffffff'), sub: T('#cf5f22', '#ffffff', '#fbe6d8', '#5a2a10') },
+  mustard: { name: 'からし', top: T('#3f3210', '#ffffff'), sub: COLORS[0] },
+  mono: { name: 'モノトーン', top: T('#16161a', '#ffffff'), sub: T('#4b4d55', '#ffffff', '#e6e7ea', '#26272b') },
+  branch: { name: '枝ごとに色分け' }
+};
 const BASE = 5, BRANCH = [4, 1, 3, 6, 2, 0];
-const K = { board: 'fusen.board', cfg: 'fusen.cfg', view: 'fusen.view', views: 'fusen.views', sheet: 'fusen.sheet' };
+const K = { board: 'fusen.board', cfg: 'fusen.cfg', view: 'fusen.view', views: 'fusen.views', sheet: 'fusen.sheet', themes: 'fusen.themes' };
 const $ = id => document.getElementById(id);
 const stage = $('stage'), world = $('world'), svg = $('lines'), notesEl = $('notes');
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
@@ -29,6 +37,9 @@ let cfg = load(K.cfg, null);
 // 表示中のシートと、シートごとの表示位置（端末ごとに覚える。K.view は 1.05 までの位置）
 let cur = load(K.sheet, 'main'), views = load(K.views, { main: load(K.view, null) });
 let view = views[cur] || { x: 40, y: 80, s: 1 };
+let themes = load(K.themes, {});
+const themeKey = () => Object.hasOwn(THEMES, themes[cur]) ? themes[cur] : 'indigo';
+const look = (n, lv) => { const t = THEMES[themeKey()]; return !t.sub ? COLORS[n.c] : lv === 0 ? t.top : t.sub; };
 let sel = new Set(), selLink = null, editing = null, selectMode = false;
 const els = new Map(), undo = [];
 
@@ -191,9 +202,9 @@ function render() {
       el.append(tx, ch, h, mk, fo); notesEl.append(el); els.set(id, el);
     }
     el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; 
-    const lv = depthOf(id), k = LOOK[Math.min(lv, 2)];
+    const lv = depthOf(id), k = look(n, lv);
     el.classList.toggle('root', lv === 0); el.classList.toggle('branch', lv === 1);
-    el.style.setProperty('--main', LINE);
+    el.style.setProperty('--main', look(n, 1).main);
     el.style.setProperty('--bg', lv < 2 ? k.main : k.tint);
     el.style.setProperty('--fg', lv < 2 ? k.on : k.ink);
     el.classList.toggle('loop', !!(n.m & LOOP)); el.classList.toggle('wip', !!(n.m & WIP));
@@ -316,7 +327,7 @@ function drawLines(temp) {
     if (hidden.has(l.a) || hidden.has(l.b)) continue;
     const root = depthOf(l.a) === 0, d = curve(box(l.a), box(l.b), root);
     const v = path(d, 'v' + (root ? ' big' : '') + (selLink === id ? ' sel' : ''));
-    v.style.stroke = LINE;
+    v.style.stroke = look(board.notes[l.b], 1).main;
     out.push(path(d, 'h', id), v);
   }
   if (temp) out.push(path(temp, 'v sel'));
@@ -707,6 +718,7 @@ $('bSheet').onclick = () => { $('bSheet').blur(); addSheet(); };
 $('bMode').onclick = () => { selectMode = !selectMode; $('bMode').setAttribute('aria-pressed', selectMode); };
 $('bUndo').onclick = doUndo;
 $('bFit').onclick = fit;
+$('bTheme').onclick = () => { $('bTheme').blur(); themeMenu(); };
 $('bEdit').onclick = () => { if (sel.size === 1) startEdit([...sel][0]); };
 $('bChild').onclick = () => { if (sel.size === 1) addChild([...sel][0]); };
 $('bTask').onclick = toggleTask;
@@ -757,6 +769,15 @@ function showMenu(x, y, list, above) {
   if (above) y -= menu.offsetHeight + 6;
   menu.style.left = Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 6)) + 'px';
   menu.style.top = Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 6)) + 'px';
+}
+function themeMenu() {
+  const r = $('bTheme').getBoundingClientRect();
+  showMenu(r.left, r.bottom + 6, Object.entries(THEMES).map(([key, t]) => {
+    const b = item(t.name, () => { themes[cur] = key; store(K.themes, themes); finishEdit(); render(); });
+    const dots = document.createElement('span'); dots.className = 'dots';
+    for (const c of t.sub ? [t.top.main, t.sub.main, t.sub.tint] : [2, 1, 0].map(i => COLORS[i].main)) { const d = document.createElement('i'); d.style.background = c; dots.append(d); }
+    b.prepend(dots); b.setAttribute('aria-pressed', key === themeKey()); return b;
+  }));
 }
 function openMenu(x, y, on) {
   if (on.id && live(on.id)) { if (!sel.has(on.id)) select([on.id]); }
