@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = '1.17';
+const VERSION = '1.18';
 const FILE = 'board.json';
 // main=枝の色 on=その上の文字 tint=淡い色 ink=淡い色の上の文字（並び順は保存データの番号なので変えない）
 const COLORS = [
@@ -31,14 +31,16 @@ const stage = $('stage'), world = $('world'), svg = $('lines'), notesEl = $('not
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
 const store = (k, v) => localStorage.setItem(k, JSON.stringify(v));
 
-// 項目ごとに更新時刻 t と削除印 d を持ち、端末間は「新しい方」を採用する
+// 項目ごとに更新時刻 t と削除印 d を持ち、端末間は「新しい方」を採用する。
+// 付箋の文字（text と list）だけは別の時刻 tt で比べる（古い画面で動かしただけで、文字まで古い内容に戻さないため）
 let board = clean(load(K.board, {}));
 let cfg = load(K.cfg, null);
 // 表示中のシートと、シートごとの表示位置（端末ごとに覚える。K.view は 1.05 までの位置）
 let cur = load(K.sheet, 'main'), views = load(K.views, { main: load(K.view, null) });
 let view = views[cur] || { x: 40, y: 80, s: 1 };
-let themes = load(K.themes, {});
-const themeKey = () => Object.hasOwn(THEMES, themes[cur]) ? themes[cur] : 'indigo';
+// テーマはシートの th に持って同期する。themes は 1.17 までの端末ごとの控え（th がまだ無いシートだけで使う）
+const themes = load(K.themes, {});
+const themeKey = () => [(liveSheet(cur) || {}).th, themes[cur]].find(k => Object.hasOwn(THEMES, k)) || 'indigo';
 const look = (n, lv) => { const t = THEMES[themeKey()]; return !t.sub ? COLORS[n.c] : lv === 0 ? t.top : t.sub; };
 let sel = new Set(), selLink = null, editing = null, selectMode = false;
 const els = new Map(), undo = [];
@@ -50,7 +52,7 @@ function clean(b) {
   for (const id of Object.keys(b.notes || {}).sort()) {
     const n = b.notes[id];
     if (n.d) { if (n.t > old) out.notes[id] = { t: num(n.t), d: 1 }; continue; }
-    out.notes[id] = { t: num(n.t), x: num(n.x), y: num(n.y), c: COLORS[n.c] ? n.c : 0,
+    out.notes[id] = { t: num(n.t), tt: Number.isFinite(n.tt) ? n.tt : num(n.t), x: num(n.x), y: num(n.y), c: COLORS[n.c] ? n.c : 0,
       text: String(n.text || ''), url: String(n.url || ''), ses: String(n.ses || ''), m: num(n.m) & 63, f: n.f ? 1 : 0, s: String(n.s || 'main'), list: 0 };
     if (Array.isArray(n.list)) setList(out.notes[id], n.list.map(i => [i && i[0] ? 1 : 0, String(i && i[1] || '')]));
   }
@@ -62,17 +64,20 @@ function clean(b) {
   // シートの削除印は消さない（消すと、久しぶりに開いた端末から最初のシートが復活するため）
   for (const id of Object.keys(b.sheets || {}).sort()) {
     const s = b.sheets[id];
-    out.sheets[id] = s.d ? { t: num(s.t), d: 1 } : { t: num(s.t), name: String(s.name || 'シート'), o: num(s.o) };
+    out.sheets[id] = s.d ? { t: num(s.t), d: 1 } : { t: num(s.t), name: String(s.name || 'シート'), o: num(s.o), th: String(s.th || '') };
   }
-  if (!Object.values(out.sheets).some(s => !s.d)) out.sheets.main = { t: out.sheets.main ? out.sheets.main.t + 1 : 0, name: 'シート1', o: 0 };
+  if (!Object.values(out.sheets).some(s => !s.d)) out.sheets.main = { t: out.sheets.main ? out.sheets.main.t + 1 : 0, name: 'シート1', o: 0, th: '' };
   return out;
 }
 // タスク枠は list に [チェック済みか, 文字] を並べて持つ。text はいつも list をつないだもの
 function setList(n, list) { n.list = list.length ? list : [[0, '']]; n.text = n.list.map(i => i[1]).join('\n'); }
 function merge(a, b) {
   const r = { notes: { ...a.notes }, links: { ...a.links }, sheets: { ...a.sheets } };
-  for (const k of ['notes', 'links', 'sheets']) for (const id in b[k])
-    if (!r[k][id] || b[k][id].t > r[k][id].t) r[k][id] = b[k][id];
+  for (const k of ['notes', 'links', 'sheets']) for (const id in b[k]) {
+    const p = r[k][id], q = b[k][id], n = !p || q.t > p.t ? q : p;
+    const w = k === 'notes' && p && !p.d && !q.d ? (q.tt > p.tt ? q : p) : n;
+    r[k][id] = w === n ? n : { ...n, text: w.text, list: w.list, tt: w.tt };
+  }
   return clean(r);
 }
 const newId = () => crypto.randomUUID().slice(0, 13);
@@ -138,12 +143,13 @@ function doUndo() {
   finishEdit();
   if (!undo.length) return;
   const old = JSON.parse(undo.pop()), t = Date.now(), touched = new Set();
-  const same = (a, b) => JSON.stringify({ ...a, t: 0 }) === JSON.stringify({ ...b, t: 0 });
+  const same = (a, b) => JSON.stringify({ ...a, t: 0, tt: 0 }) === JSON.stringify({ ...b, t: 0, tt: 0 });
   for (const k of ['notes', 'links', 'sheets']) for (const id in board[k]) {
     const o = old[k][id], n = board[k][id];
     if (o ? same(o, n) : n.d) continue;
     if (k === 'notes') touched.add(o && !o.d ? o.s : n.s);
     board[k][id] = o ? { ...o, t } : { t, d: 1 };
+    if (k === 'notes' && o && !o.d) board[k][id].tt = n.d || textKey(o) !== textKey(n) ? t : n.tt;
   }
   // 別のシートの操作を戻したときは、そのシートを見せる
   const to = [...touched].find(liveSheet);
@@ -215,6 +221,10 @@ function render() {
     el.classList.toggle('folded', folded);
     if (folded) el.children[4].textContent = '＋' + under(id).size;
     if (editing !== id) showText(el, n);
+    else if (textKey(n) !== el._base) { // 入力状態のまま置いている間に、他の端末で文字が変わった
+      if (el._before === el._base) el._before = textKey(n);
+      el._base = textKey(n); el._shown = null; showText(el, n); caretEnd(el, n);
+    }
     if (el.dataset.m !== String(n.m)) {
       el.dataset.m = n.m;
       const on = MARKS.filter(m => m[0] < LOOP && n.m & m[0]); // 繰り返しと進行中は右上の札と色で見せる
@@ -287,7 +297,7 @@ function itemAt(el, x, y) {
 }
 function toggleItem(id, i) {
   const n = live(id); if (!n || !n.list || !n.list[i]) return;
-  pushUndo(); setList(n, n.list.map((v, k) => k === i ? [v[0] ? 0 : 1, v[1]] : v)); n.t = Date.now(); changed();
+  pushUndo(); setList(n, n.list.map((v, k) => k === i ? [v[0] ? 0 : 1, v[1]] : v)); n.t = n.tt = Date.now(); changed();
 }
 const allTask = () => sel.size > 0 && [...sel].every(i => live(i) && board.notes[i].list);
 function toggleTask() {
@@ -296,7 +306,7 @@ function toggleTask() {
   for (const i of [...sel].filter(live)) {
     const n = board.notes[i];
     if (off) n.list = 0; else if (!n.list) setList(n, n.text.split('\n').map(s => [0, s])); else continue;
-    n.t = t;
+    n.t = n.tt = t;
   }
   changed();
   const one = sel.size === 1 && [...sel][0];
@@ -363,7 +373,7 @@ function select(ids) { sel = new Set(ids); selLink = null; render(); }
 function addNote(x, y, parent) {
   finishEdit(); pushUndo();
   const id = newId(), t = Date.now(), alone = parent && !liveLinks().some(([, l]) => l.a === parent || l.b === parent);
-  board.notes[id] = { t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '', m: 0, f: 0, s: cur, list: 0 };
+  board.notes[id] = { t, tt: t, x: Math.round(x), y: Math.round(y), c: parent ? childColor(parent) : BASE, text: '', url: '', ses: '', m: 0, f: 0, s: cur, list: 0 };
   if (parent) board.links[linkId(parent, id)] = { t, a: parent, b: id };
   sel = new Set([id]); selLink = null; render();
   if (parent) { if (alone) settle(parent); placeChild(parent, id); els.get(id)._auto = true; }
@@ -400,7 +410,7 @@ function addSibling(id) {
   const n = live(id); if (!n) return;
   pushUndo();
   const parent = parentOf(id), b = box(id), k = newId(), t = Date.now();
-  board.notes[k] = { t, x: n.x, y: Math.round(b.y + b.h + 16), c: n.c, text: '', url: '', ses: '', m: 0, f: 0, s: cur, list: 0 };
+  board.notes[k] = { t, tt: t, x: n.x, y: Math.round(b.y + b.h + 16), c: n.c, text: '', url: '', ses: '', m: 0, f: 0, s: cur, list: 0 };
   if (parent) board.links[linkId(parent, k)] = { t, a: parent, b: k };
   select([k]);
   const el = els.get(k); el._auto = true;
@@ -442,8 +452,13 @@ function startEdit(id) {
   finishEdit();
   const el = els.get(id), tx = el.children[0];
   editing = id; pushUndo(); el._before = textKey(board.notes[id]);
+  el._base = el._before; // 画面に出ている文字の元。付箋の文字がこれと違えば、他の端末から届いたもの
   el.classList.add('editing'); tx.contentEditable = 'true'; tx.focus();
-  const r = document.createRange(); r.selectNodeContents(board.notes[id].list ? tx.lastChild : tx); r.collapse(board.notes[id].list && !readText(tx.lastChild));
+  caretEnd(el, board.notes[id]);
+}
+function caretEnd(el, n) {
+  const tx = el.children[0]; if (document.activeElement !== tx) return;
+  const r = document.createRange(); r.selectNodeContents(n.list ? tx.lastChild : tx); r.collapse(!!n.list && !readText(tx.lastChild));
   const s = getSelection(); s.removeAllRanges(); s.addRange(r);
 }
 function readText(tx) { return tx.innerText.replace(/\r/g, '').replace(/\n$/, ''); }
@@ -455,7 +470,7 @@ function finishEdit() {
   tx.contentEditable = 'false'; el.classList.remove('editing'); tx.blur(); getSelection().removeAllRanges();
   if (!n) return;
   if (el._before === textKey(work)) undo.pop();
-  if (textKey(n) !== textKey(work)) { Object.assign(n, work); n.t = Date.now(); }
+  if (textKey(n) === el._base && textKey(n) !== textKey(work)) { Object.assign(n, work); n.t = n.tt = Date.now(); }
   el._shown = null; showText(el, n);
   if (el._above && live(el._above)) { render(); makeRoom(id, el._above); }
   else if (el._auto) settle(id);
@@ -530,7 +545,7 @@ function addSheet() {
   finishEdit(); pushUndo();
   const ids = sheetIds(), names = ids.map(i => board.sheets[i].name), id = newId();
   let n = ids.length + 1; while (names.includes('シート' + n)) n++;
-  board.sheets[id] = { t: Date.now(), name: 'シート' + n, o: Math.max(...ids.map(i => board.sheets[i].o)) + 1 };
+  board.sheets[id] = { t: Date.now(), name: 'シート' + n, o: Math.max(...ids.map(i => board.sheets[i].o)) + 1, th: '' };
   useSheet(id); changed();
 }
 function delSheet(id) {
@@ -667,7 +682,7 @@ stage.addEventListener('wheel', e => {
 
 function saveEdit() {
   const n = editing && live(editing); if (!n) return;
-  readInto(n, els.get(editing).children[0]); n.t = Date.now();
+  const el = els.get(editing); readInto(n, el.children[0]); n.t = n.tt = Date.now(); el._base = textKey(n);
   store(K.board, board); drawLines(); scheduleSync();
 }
 const editingList = () => editing && live(editing) && live(editing).list;
@@ -773,7 +788,7 @@ function showMenu(x, y, list, above) {
 function themeMenu() {
   const r = $('bTheme').getBoundingClientRect();
   showMenu(r.left, r.bottom + 6, Object.entries(THEMES).map(([key, t]) => {
-    const b = item(t.name, () => { themes[cur] = key; store(K.themes, themes); finishEdit(); render(); });
+    const b = item(t.name, () => { finishEdit(); pushUndo(); Object.assign(board.sheets[cur], { th: key, t: Date.now() }); changed(); });
     const dots = document.createElement('span'); dots.className = 'dots';
     for (const c of t.sub ? [t.top.main, t.sub.main, t.sub.tint] : [2, 1, 0].map(i => COLORS[i].main)) { const d = document.createElement('i'); d.style.background = c; dots.append(d); }
     b.prepend(dots); b.setAttribute('aria-pressed', key === themeKey()); return b;
@@ -822,6 +837,11 @@ async function checkRepo(c) {
 }
 const enc = s => { let b = ''; for (const c of new TextEncoder().encode(s)) b += String.fromCharCode(c); return btoa(b); };
 const dec = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0)));
+// 届いた項目 n のうち、届く前（w）と変わった所だけを控えに写す（自分の移動などの「元に戻す」を残すため）
+function patch(o, id, n, w) {
+  if (!o[id] || !w || o[id].d || w.d || n.d) { o[id] = n; return; }
+  for (const k in n) if (JSON.stringify(n[k]) !== JSON.stringify(w[k])) o[id][k] = n[k];
+}
 async function syncOnce(c) {
   if (!privateOk) { await checkRepo(c); privateOk = true; }
   const r = await api('/contents/' + FILE, {}, c);
@@ -840,7 +860,7 @@ async function syncOnce(c) {
     // 他の端末から届いた分は「元に戻す」の控えにも入れる（入れないと、元に戻したときに消えてしまう）
     const was = JSON.parse(mine), got = [];
     for (const k of ['notes', 'links', 'sheets']) for (const id in board[k]) if (JSON.stringify(board[k][id]) !== JSON.stringify(was[k][id])) got.push([k, id]);
-    undo.forEach((u, i) => { const o = JSON.parse(u); for (const [k, id] of got) o[k][id] = board[k][id]; undo[i] = JSON.stringify(o); });
+    undo.forEach((u, i) => { const o = JSON.parse(u); for (const [k, id] of got) patch(o[k], id, board[k][id], was[k][id]); undo[i] = JSON.stringify(o); });
     store(K.board, board); if (!g) render(); }
   if (remote && text === JSON.stringify(remote)) return true;
   const p = await api('/contents/' + FILE, { method: 'PUT', body: JSON.stringify({ message: 'update', content: enc(text), sha }) }, c);
